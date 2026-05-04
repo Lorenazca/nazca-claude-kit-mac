@@ -1,0 +1,24 @@
+# Real secrets — NEVER commit
+secrets.env
+nazca-feedback.env
+
+# But DO commit example/template env files (they're placeholders)
+!secrets.example.env
+!*.example.env
+!*.template.env
+!*.template
+
+# Per-user / per-machine artifacts
+*.local
+*.local.*
+*.bak
+*.bak.*
+*.tmp
+.DS_Store
+.idea/
+.vscode/
+__pycache__/
+*.pyc
+
+# OS
+Thumbs.db

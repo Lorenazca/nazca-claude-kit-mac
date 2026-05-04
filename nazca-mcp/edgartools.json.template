@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "edgartools": {
+      "type": "stdio",
+      "command": "/Users/REPLACE_WITH_USER/.local/bin/uvx",
+      "args": [
+        "--from",
+        "edgartools[ai]",
+        "edgartools-mcp"
+      ],
+      "env": {
+        "EDGAR_IDENTITY": "REPLACE_WITH_USER_IDENTITY"
+      }
+    }
+  }
+}
