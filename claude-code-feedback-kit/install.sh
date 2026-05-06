@@ -101,28 +101,37 @@ EOF
   cp "$SETTINGS_FILE" "$SETTINGS_FILE.bak.$(date +%Y%m%d%H%M%S)"
   echo "  ✓ backed up settings.json"
 
+  # IMPORTANT: feedback-stop wires to SessionEnd, NOT Stop.
+  # Stop fires after EVERY assistant response (per-turn) — that produces
+  # one Notion row per turn, ~50-100 rows per session. SessionEnd fires
+  # only on actual session termination (CLI exit / clear / new session).
   TMP=$(mktemp)
-  jq '
+  jq --arg hooks_dir "$CLAUDE_DIR/hooks" '
     .hooks //= {}
-    | .hooks.Stop //= []
+    | .hooks.SessionEnd //= []
     | .hooks.UserPromptSubmit //= []
-    | .hooks.Stop = (
-        (.hooks.Stop | map(select(.hooks[]?.command != "~/.claude/hooks/feedback-stop.sh")))
+    | .hooks.SessionEnd = (
+        (.hooks.SessionEnd | map(select((.hooks[]?.command // "") | test("feedback-stop") | not)))
         + [{
             "matcher": "*",
-            "hooks": [{"type": "command", "command": "~/.claude/hooks/feedback-stop.sh"}]
+            "hooks": [{"type": "command", "command": ($hooks_dir + "/feedback-stop.sh"), "async": true}]
           }]
       )
     | .hooks.UserPromptSubmit = (
-        (.hooks.UserPromptSubmit | map(select(.hooks[]?.command != "~/.claude/hooks/feedback-checkpoint.sh")))
+        (.hooks.UserPromptSubmit | map(select((.hooks[]?.command // "") | test("feedback-checkpoint") | not)))
         + [{
             "matcher": "*",
-            "hooks": [{"type": "command", "command": "~/.claude/hooks/feedback-checkpoint.sh"}]
+            "hooks": [{"type": "command", "command": ($hooks_dir + "/feedback-checkpoint.sh"), "async": true}]
           }]
       )
+    | if ((.hooks.Stop // []) | map(select((.hooks[]?.command // "") | test("feedback-stop"))) | length) > 0 then
+        .hooks.Stop = (.hooks.Stop | map(select((.hooks[]?.command // "") | test("feedback-stop") | not)))
+        | if (.hooks.Stop | length) == 0 then del(.hooks.Stop) else . end
+      else . end
   ' "$SETTINGS_FILE" > "$TMP"
   mv "$TMP" "$SETTINGS_FILE"
-  echo "  ✓ wired Stop + UserPromptSubmit hooks in settings.json"
+  echo "  ✓ wired SessionEnd + UserPromptSubmit hooks (async) in settings.json"
+  echo "  ✓ migrated any prior wrong wiring (Stop → SessionEnd) from older installs"
 fi
 
 # ──────────────────────────────────────────────────────────────────────────────
