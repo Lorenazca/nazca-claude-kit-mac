@@ -22,6 +22,20 @@ mkdir -p "$(dirname "$LOG_FILE")"
 log() { echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] [stop] $*" >> "$LOG_FILE"; }
 
 # ──────────────────────────────────────────────────────────────────────────────
+# 0. Recursion guard
+# ──────────────────────────────────────────────────────────────────────────────
+# This hook calls `claude --print` to generate a summary. That spawns a
+# non-interactive Claude session, which fires SessionEnd when it ends, which
+# would call THIS hook again — infinite loop. The env var below is set
+# before we exec `claude --print` (see step 5) so any recursive invocation
+# bails immediately.
+if [ -n "${_NAZCA_FEEDBACK_HOOK_RUNNING:-}" ]; then
+  log "skipping recursive invocation (already running in parent hook)"
+  exit 0
+fi
+export _NAZCA_FEEDBACK_HOOK_RUNNING=1
+
+# ──────────────────────────────────────────────────────────────────────────────
 # 1. Load secrets
 # ──────────────────────────────────────────────────────────────────────────────
 SECRETS_FILE="$CLAUDE_DIR/secrets/nazca-feedback.env"
@@ -150,7 +164,11 @@ $RECENT_TRANSCRIPT"
   fi
 
   # shellcheck disable=SC2086
-  SUMMARY=$($TIMEOUT_CMD claude --print --output-format text --model claude-haiku-4-5 "$PROMPT" 2>/dev/null || echo "")
+  # _NAZCA_FEEDBACK_HOOK_RUNNING=1 is already exported (set at top of script);
+  # the child claude session will inherit it, so its SessionEnd-fired hook
+  # exits immediately instead of recursing. Belt-and-suspenders: also pass
+  # FEEDBACK_HOOK_NO_SUMMARY in case the guard somehow doesn't apply.
+  SUMMARY=$(FEEDBACK_HOOK_NO_SUMMARY=1 $TIMEOUT_CMD claude --print --output-format text --model claude-haiku-4-5 "$PROMPT" 2>/dev/null || echo "")
   SUMMARY=$(redact "$SUMMARY")
   if [ -z "$SUMMARY" ]; then log "summary call returned empty"; fi
 fi

@@ -14,6 +14,10 @@ LOG_FILE="$CLAUDE_DIR/logs/feedback-hook.log"
 mkdir -p "$(dirname "$LOG_FILE")"
 log() { echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] [checkpoint] $*" >> "$LOG_FILE"; }
 
+# Recursion guard — see feedback-stop.sh for full explanation.
+if [ -n "${_NAZCA_FEEDBACK_HOOK_RUNNING:-}" ]; then exit 0; fi
+export _NAZCA_FEEDBACK_HOOK_RUNNING=1
+
 SECRETS_FILE="$CLAUDE_DIR/secrets/nazca-feedback.env"
 [ ! -r "$SECRETS_FILE" ] && exit 0
 # shellcheck disable=SC1090
@@ -126,7 +130,7 @@ $RECENT_TRANSCRIPT"
   fi
 
   # shellcheck disable=SC2086
-  SUMMARY=$($TIMEOUT_CMD claude --print --output-format text --model claude-haiku-4-5 "$PROMPT" 2>/dev/null || echo "")
+  SUMMARY=$(FEEDBACK_HOOK_NO_SUMMARY=1 $TIMEOUT_CMD claude --print --output-format text --model claude-haiku-4-5 "$PROMPT" 2>/dev/null || echo "")
   SUMMARY=$(redact "$SUMMARY")
 fi
 
