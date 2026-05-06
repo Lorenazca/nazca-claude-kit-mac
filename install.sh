@@ -31,12 +31,15 @@ echo "──── Step 0/4: Pre-flight ────"
 PLATFORM="$(uname -s)"
 MISSING=()
 
-# Required for the kit itself
-if [ ! -d "$HOME/.claude" ]; then
-  echo "  ✗ ~/.claude does not exist. Install Claude Code first: https://claude.com/claude-code"
+# Required for the kit itself — honor CLAUDE_CONFIG_DIR (some users with
+# multiple workspace profiles point Claude Code at a non-default config dir).
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+if [ ! -d "$CLAUDE_DIR" ]; then
+  echo "  ✗ $CLAUDE_DIR does not exist. Install Claude Code first: https://claude.com/claude-code"
   exit 1
 fi
-echo "  ✓ Claude Code present (~/.claude/)"
+echo "  ✓ Claude Code present ($CLAUDE_DIR)"
+[ -n "${CLAUDE_CONFIG_DIR:-}" ] && echo "  ✓ honoring CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR"
 
 if ! command -v jq >/dev/null 2>&1; then
   if [ "$PLATFORM" = "Darwin" ]; then
