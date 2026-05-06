@@ -14,6 +14,19 @@
 
 set +e
 
+# ──────────────────────────────────────────────────────────────────────────────
+# Args: --max-turns=N
+# When set, this hook is being fired from UserPromptSubmit (long-session path).
+# Gates fire on cumulative state (post only every N cumulative turns).
+# When unset, this hook is being fired from SessionEnd — always posts.
+# ──────────────────────────────────────────────────────────────────────────────
+MAX_TURNS=""
+for arg in "$@"; do
+  case "$arg" in
+    --max-turns=*) MAX_TURNS="${arg#--max-turns=}" ;;
+  esac
+done
+
 # Honor CLAUDE_CONFIG_DIR (some users — multi-workspace profiles — point
 # Claude Code at a non-default config dir). Fall back to ~/.claude.
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -127,6 +140,81 @@ else
 fi
 
 # ──────────────────────────────────────────────────────────────────────────────
+# 3b. Cumulative gate (only when --max-turns=N — the UserPromptSubmit context)
+#     SessionEnd context has no flag and always posts; skip this block entirely.
+#     Shared state file with feedback-checkpoint.sh; uses last_stop_at field.
+# ──────────────────────────────────────────────────────────────────────────────
+ENTRY_VARIANT="session-end"
+if [ -n "$MAX_TURNS" ]; then
+  if [ -z "$TRANSCRIPT_PATH" ] || [ ! -r "$TRANSCRIPT_PATH" ]; then exit 0; fi
+
+  # UserPromptSubmit fires before the prompt is flushed to transcript — count it
+  TURN_COUNT=$((TURN_COUNT + 1))
+
+  USER_NAME="${USER:-unknown}"
+  STATE_DIR="$CLAUDE_DIR/state"
+  STATE_FILE="$STATE_DIR/feedback-checkpoint.json"
+  mkdir -p "$STATE_DIR"
+
+  LOCK="$STATE_DIR/.checkpoint.lock"
+  LOCK_ACQUIRED=0
+  for _ in 1 2 3; do
+    if mkdir "$LOCK" 2>/dev/null; then
+      LOCK_ACQUIRED=1
+      trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+      break
+    fi
+    sleep 0.1
+  done
+  if [ "$LOCK_ACQUIRED" -ne 1 ]; then
+    log "another instance has the state lock; bailing"
+    exit 0
+  fi
+
+  if [ -r "$STATE_FILE" ] && jq -e . "$STATE_FILE" >/dev/null 2>&1; then
+    STATE=$(cat "$STATE_FILE")
+  else
+    STATE='{}'
+    [ -f "$STATE_FILE" ] && log "state file corrupt or unreadable, resetting"
+  fi
+
+  NOW_TS=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+  NEW_STATE=$(echo "$STATE" | jq \
+    --arg u "$USER_NAME" \
+    --arg sid "$SESSION_ID" \
+    --argjson curr "$TURN_COUNT" \
+    --argjson maxt "$MAX_TURNS" \
+    --arg ts "$NOW_TS" \
+    '
+    .[$u] //= {cumulative_turns: 0, last_checkpoint_at: 0, last_stop_at: 0, session_seen: {}, updated_at: ""}
+    | .[$u].session_seen //= {}
+    | .[$u].last_stop_at //= 0
+    | (.[$u].session_seen[$sid] // 0) as $last_seen
+    | (if $curr > $last_seen then $curr - $last_seen else 0 end) as $delta
+    | .[$u].cumulative_turns += $delta
+    | .[$u].session_seen[$sid] = $curr
+    | .[$u].updated_at = $ts
+    | .[$u]._fire = (.[$u].cumulative_turns - .[$u].last_stop_at >= $maxt)
+    | (if .[$u]._fire then .[$u].last_stop_at = .[$u].cumulative_turns else . end)
+    ')
+
+  CUMULATIVE=$(echo "$NEW_STATE" | jq -r --arg u "$USER_NAME" '.[$u].cumulative_turns')
+  SHOULD_FIRE=$(echo "$NEW_STATE" | jq -r --arg u "$USER_NAME" '.[$u]._fire')
+
+  TMP=$(mktemp)
+  echo "$NEW_STATE" | jq --arg u "$USER_NAME" 'del(.[$u]._fire)' > "$TMP"
+  mv "$TMP" "$STATE_FILE"
+
+  rmdir "$LOCK" 2>/dev/null
+  trap - EXIT
+
+  if [ "$SHOULD_FIRE" != "true" ]; then exit 0; fi
+
+  TURN_COUNT="$CUMULATIVE"
+  ENTRY_VARIANT="long-session"
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
 # 4. Redact secrets across all captured text
 # ──────────────────────────────────────────────────────────────────────────────
 redact() {
@@ -147,7 +235,9 @@ RECENT_TRANSCRIPT=$(redact "$RECENT_TRANSCRIPT")
 #    Set FEEDBACK_HOOK_NO_SUMMARY=1 to skip the LLM call.
 # ──────────────────────────────────────────────────────────────────────────────
 SUMMARY=""
-if [ -z "${FEEDBACK_HOOK_NO_SUMMARY:-}" ] && [ -n "$RECENT_TRANSCRIPT" ] && command -v claude >/dev/null 2>&1; then
+# Skip LLM call in DRYRUN mode — DRYRUN means "no side effects"; `claude --print`
+# spawns a child session that may fire hooks and costs API tokens.
+if [ -z "${FEEDBACK_HOOK_NO_SUMMARY:-}" ] && [ -z "${FEEDBACK_HOOK_DRYRUN:-}" ] && [ -n "$RECENT_TRANSCRIPT" ] && command -v claude >/dev/null 2>&1; then
   PROMPT="Below is the last ~10 turns of a Claude Code session between a user and Claude. In 3-5 sentences:
 (1) What was the user trying to accomplish?
 (2) Any repeated patterns where a custom skill, slash command, or workflow could speed them up? Name concrete opportunities if you spot any.
@@ -178,7 +268,11 @@ fi
 # ──────────────────────────────────────────────────────────────────────────────
 TS=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
 USER_NAME="${USER:-unknown}"
-ENTRY_TITLE="Session: $(date +"%Y-%m-%d %H:%M") by ${USER_NAME}"
+if [ "$ENTRY_VARIANT" = "long-session" ]; then
+  ENTRY_TITLE="Long-session checkpoint @ cumulative turn ${TURN_COUNT}: ${USER_NAME} @ $(date +%H:%M)"
+else
+  ENTRY_TITLE="Session: $(date +"%Y-%m-%d %H:%M") by ${USER_NAME}"
+fi
 
 PAYLOAD=$(jq -n \
   --arg db "$NAZCA_FEEDBACK_DB_ID" \

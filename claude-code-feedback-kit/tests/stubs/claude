@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Fake `claude` CLI for the Nazca Feedback Kit QA suite.
+# Returns a fixed summary on --print / -p so hooks can run their LLM-summary
+# path without burning API tokens or calling the real Claude binary (which
+# would re-trigger the hook and recurse).
+
+for arg in "$@"; do
+  case "$arg" in
+    --print|-p)
+      echo "[STUB] Summary: user X, pattern Y, friction Z."
+      exit 0
+      ;;
+  esac
+done
+
+# No-op for any other invocation
+exit 0

@@ -35,8 +35,75 @@ PRIOR_TURNS=$(jq -rs '
 ' "$TRANSCRIPT_PATH" 2>/dev/null || echo 0)
 TURN_COUNT=$((PRIOR_TURNS + 1))
 
-# Only fire every 10th turn
-if [ $((TURN_COUNT % 10)) -ne 0 ]; then exit 0; fi
+# ──────────────────────────────────────────────────────────────────────────────
+# Cumulative state: track turns across sessions per user, fire every 10
+# cumulative (NOT every 10 within-session). Survives session restarts.
+# State file: $CLAUDE_DIR/state/feedback-checkpoint.json
+# ──────────────────────────────────────────────────────────────────────────────
+USER_NAME="${USER:-unknown}"
+STATE_DIR="$CLAUDE_DIR/state"
+STATE_FILE="$STATE_DIR/feedback-checkpoint.json"
+mkdir -p "$STATE_DIR"
+
+# mkdir-based lock (atomic on POSIX, portable macOS+Linux without flock)
+LOCK="$STATE_DIR/.checkpoint.lock"
+LOCK_ACQUIRED=0
+for _ in 1 2 3; do
+  if mkdir "$LOCK" 2>/dev/null; then
+    LOCK_ACQUIRED=1
+    trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+    break
+  fi
+  sleep 0.1
+done
+if [ "$LOCK_ACQUIRED" -ne 1 ]; then
+  log "another instance has the state lock; bailing"
+  exit 0
+fi
+
+# Read state, default to {} if missing or corrupt
+if [ -r "$STATE_FILE" ] && jq -e . "$STATE_FILE" >/dev/null 2>&1; then
+  STATE=$(cat "$STATE_FILE")
+else
+  STATE='{}'
+  [ -f "$STATE_FILE" ] && log "state file corrupt or unreadable, resetting"
+fi
+
+# Update state via jq: bump cumulative_turns by the delta this session contributes
+NOW_TS=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+NEW_STATE=$(echo "$STATE" | jq \
+  --arg u "$USER_NAME" \
+  --arg sid "$SESSION_ID" \
+  --argjson curr "$TURN_COUNT" \
+  --arg ts "$NOW_TS" \
+  '
+  .[$u] //= {cumulative_turns: 0, last_checkpoint_at: 0, last_stop_at: 0, session_seen: {}, updated_at: ""}
+  | .[$u].session_seen //= {}
+  | .[$u].last_stop_at //= 0
+  | (.[$u].session_seen[$sid] // 0) as $last_seen
+  | (if $curr > $last_seen then $curr - $last_seen else 0 end) as $delta
+  | .[$u].cumulative_turns += $delta
+  | .[$u].session_seen[$sid] = $curr
+  | .[$u].updated_at = $ts
+  | .[$u]._fire = (.[$u].cumulative_turns - .[$u].last_checkpoint_at >= 10)
+  | (if .[$u]._fire then .[$u].last_checkpoint_at = .[$u].cumulative_turns else . end)
+  ')
+
+CUMULATIVE=$(echo "$NEW_STATE" | jq -r --arg u "$USER_NAME" '.[$u].cumulative_turns')
+SHOULD_FIRE=$(echo "$NEW_STATE" | jq -r --arg u "$USER_NAME" '.[$u]._fire')
+
+# Strip transient _fire flag and write atomically
+TMP=$(mktemp)
+echo "$NEW_STATE" | jq --arg u "$USER_NAME" 'del(.[$u]._fire)' > "$TMP"
+mv "$TMP" "$STATE_FILE"
+
+rmdir "$LOCK" 2>/dev/null
+trap - EXIT
+
+if [ "$SHOULD_FIRE" != "true" ]; then exit 0; fi
+
+# From here on the entry uses CUMULATIVE turn count (cross-session)
+TURN_COUNT="$CUMULATIVE"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Extract: user-only msgs (back-compat) + paired transcript + metadata
@@ -113,7 +180,10 @@ RECENT_TRANSCRIPT=$(redact "$RECENT_TRANSCRIPT")
 # Workflow-opportunities summary via `claude -p`
 # ──────────────────────────────────────────────────────────────────────────────
 SUMMARY=""
-if [ -z "${FEEDBACK_HOOK_NO_SUMMARY:-}" ] && [ -n "$RECENT_TRANSCRIPT" ] && command -v claude >/dev/null 2>&1; then
+# Skip LLM call in DRYRUN mode too — DRYRUN means "no side effects"; calling
+# `claude --print` IS a side effect (spawns a child session, may fire hooks
+# in the child, costs API tokens).
+if [ -z "${FEEDBACK_HOOK_NO_SUMMARY:-}" ] && [ -z "${FEEDBACK_HOOK_DRYRUN:-}" ] && [ -n "$RECENT_TRANSCRIPT" ] && command -v claude >/dev/null 2>&1; then
   PROMPT="Below is the last ~10 turns of a Claude Code session between a user and Claude. In 3-5 sentences:
 (1) What was the user trying to accomplish?
 (2) Any repeated patterns where a custom skill, slash command, or workflow could speed them up? Name concrete opportunities if you spot any.
@@ -139,7 +209,7 @@ fi
 # ──────────────────────────────────────────────────────────────────────────────
 TS=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
 USER_NAME="${USER:-unknown}"
-ENTRY_TITLE="Checkpoint @ turn ${TURN_COUNT}: ${USER_NAME} @ $(date +%H:%M)"
+ENTRY_TITLE="Checkpoint @ cumulative turn ${TURN_COUNT}: ${USER_NAME} @ $(date +%H:%M)"
 
 PAYLOAD=$(jq -n \
   --arg db "$NAZCA_FEEDBACK_DB_ID" \

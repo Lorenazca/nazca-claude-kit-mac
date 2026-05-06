@@ -67,7 +67,7 @@ echo "  ✓ command: /team-feedback"
 # 3. Hooks (only if --with-hooks)
 # ──────────────────────────────────────────────────────────────────────────────
 if $WITH_HOOKS; then
-  mkdir -p "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/secrets" "$CLAUDE_DIR/logs"
+  mkdir -p "$CLAUDE_DIR/hooks" "$CLAUDE_DIR/secrets" "$CLAUDE_DIR/logs" "$CLAUDE_DIR/state"
 
   cp "$KIT_DIR/hooks/feedback-stop.sh"       "$CLAUDE_DIR/hooks/feedback-stop.sh"
   cp "$KIT_DIR/hooks/feedback-checkpoint.sh" "$CLAUDE_DIR/hooks/feedback-checkpoint.sh"
@@ -118,11 +118,20 @@ EOF
           }]
       )
     | .hooks.UserPromptSubmit = (
-        (.hooks.UserPromptSubmit | map(select((.hooks[]?.command // "") | test("feedback-checkpoint") | not)))
-        + [{
-            "matcher": "*",
-            "hooks": [{"type": "command", "command": ($hooks_dir + "/feedback-checkpoint.sh"), "async": true}]
-          }]
+        (.hooks.UserPromptSubmit | map(select(
+          ((.hooks[]?.command // "") | test("feedback-checkpoint") | not) and
+          ((.hooks[]?.command // "") | test("feedback-stop") | not)
+        )))
+        + [
+            {
+              "matcher": "*",
+              "hooks": [{"type": "command", "command": ($hooks_dir + "/feedback-checkpoint.sh"), "async": true}]
+            },
+            {
+              "matcher": "*",
+              "hooks": [{"type": "command", "command": ($hooks_dir + "/feedback-stop.sh --max-turns=100"), "async": true}]
+            }
+          ]
       )
     | if ((.hooks.Stop // []) | map(select((.hooks[]?.command // "") | test("feedback-stop"))) | length) > 0 then
         .hooks.Stop = (.hooks.Stop | map(select((.hooks[]?.command // "") | test("feedback-stop") | not)))
