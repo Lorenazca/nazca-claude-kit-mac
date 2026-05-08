@@ -3,9 +3,10 @@
 #
 # Installs in this order:
 #   0. Pre-flight checks (warns about missing system prereqs, doesn't auto-install)
-#   1. Claude Code Feedback Kit (slash + skill + hooks) — runs the inner kit's
-#      installer with --with-hooks always. You'll paste the team Notion
-#      integration token + DB ID once.
+#   1. Claude Code Feedback Kit — runs the inner kit's installer with NO flag,
+#      so the user picks Mode 1 (with hooks + token) or Mode 2 (slash + skills
+#      only, no token) interactively. Master takes --with-hooks/--no-hooks
+#      flags to skip that prompt for scripted/automated installs.
 #   2. Nazca workspace skills (analyzing-financial-statements, investment-analysis,
 #      ai-data-analyst, statistical-analysis) → ~/Nazca/.claude/skills/
 #   3. EDGAR MCP — Code path writes ~/Nazca/.mcp.json; Cowork path prints UI steps.
@@ -17,6 +18,26 @@ set -euo pipefail
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAZCA_DIR="${NAZCA_DIR:-$HOME/Nazca}"
+
+# Pass-through flag for the inner Feedback Kit installer. If the user passed
+# --with-hooks or --no-hooks at the master level, forward it; otherwise the
+# inner installer prompts the user interactively (Mode 1 = with hooks/token,
+# Mode 2 = slash + skills only).
+FEEDBACK_KIT_FLAG=""
+for arg in "$@"; do
+  case "$arg" in
+    --with-hooks) FEEDBACK_KIT_FLAG="--with-hooks" ;;
+    --no-hooks)   FEEDBACK_KIT_FLAG="--no-hooks" ;;
+    -h|--help)
+      cat <<EOF
+Usage: $0 [--with-hooks | --no-hooks]
+  (no flag)     Inner Feedback Kit installer prompts user to pick Mode 1 or 2
+  --with-hooks  Force Feedback Kit Mode 1 (hooks + daily cron + token)
+  --no-hooks    Force Feedback Kit Mode 2 (slash + skills only, no token)
+EOF
+      exit 0 ;;
+  esac
+done
 
 echo "════════════════════════════════════════════════════════════════════════"
 echo "Nazca Claude Code Kit — Installer"
@@ -109,10 +130,16 @@ fi
 echo ""
 
 # ──────────────────────────────────────────────────────────────────────────────
-# 1. Feedback Kit — always with hooks
+# 1. Feedback Kit — pass-through flag (or prompt) for hooks-mode choice
 # ──────────────────────────────────────────────────────────────────────────────
-echo "──── Step 1/4: Feedback Kit (with hooks) ────"
-"$KIT_DIR/claude-code-feedback-kit/install.sh" --with-hooks
+echo "──── Step 1/4: Feedback Kit ────"
+if [ -n "$FEEDBACK_KIT_FLAG" ]; then
+  "$KIT_DIR/claude-code-feedback-kit/install.sh" "$FEEDBACK_KIT_FLAG"
+else
+  # No flag → inner installer prompts the user to pick Mode 1 (with hooks +
+  # token) or Mode 2 (slash + skills only). User chooses; we never force.
+  "$KIT_DIR/claude-code-feedback-kit/install.sh"
+fi
 echo ""
 
 # ──────────────────────────────────────────────────────────────────────────────
