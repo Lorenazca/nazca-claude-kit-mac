@@ -1,0 +1,104 @@
+{
+  "schema_version": "2.2",
+  "data_source_id": "e3213e6f-954a-4211-9837-8e1fffe01786",
+  "comment": "Canonical Notion DB schema for the Nazca Claude Code Feedback Kit (v2.2). v2.2 changes from v2: (1) Recent transcript + Transcript chars replaced by Conversation + Conversation chars (multi-element rich_text holding the conversation-only text — user prompts + assistant text, no tool ceremony). (2) Cumulative-turn checkpoint and long-session sources retired in favor of daily-cron-driven capture; legacy values stay in allowlist for any old rows. (3) New 'log-on-demand' source added for the explicit /log-conversation slash trigger. Source of truth — bin/setup-notion-db.sh PATCHes /v1/data_sources/<id> with this. lib/notion.sh validates outgoing payloads against the allowlists derived from this.",
+  "properties": {
+    "Entry": {
+      "title": {}
+    },
+    "Source": {
+      "select": {
+        "options": [
+          {"name": "voluntary-feedback"},
+          {"name": "proactive-skill-prompt"},
+          {"name": "auto-session-end"},
+          {"name": "auto-daily-cron"},
+          {"name": "log-on-demand"},
+          {"name": "auto-checkpoint"},
+          {"name": "auto-long-session"}
+        ]
+      }
+    },
+    "Summary status": {
+      "select": {
+        "options": [
+          {"name": "pending"},
+          {"name": "in-progress"},
+          {"name": "done"},
+          {"name": "failed"}
+        ]
+      }
+    },
+    "User": {
+      "rich_text": {}
+    },
+    "Session ID": {
+      "rich_text": {}
+    },
+    "Turn count": {
+      "number": {"format": "number"}
+    },
+    "Session minutes": {
+      "number": {"format": "number"}
+    },
+    "Created at": {
+      "date": {}
+    },
+    "Working directory": {
+      "rich_text": {}
+    },
+    "User feedback": {
+      "rich_text": {}
+    },
+    "Sentiment": {
+      "select": {
+        "options": [
+          {"name": "positive"},
+          {"name": "friction"},
+          {"name": "blocker"},
+          {"name": "neutral"}
+        ]
+      }
+    },
+    "Friction type": {
+      "multi_select": {
+        "options": [
+          {"name": "slow"},
+          {"name": "confusing"},
+          {"name": "wrong-output"},
+          {"name": "tool-failure"},
+          {"name": "permission-block"},
+          {"name": "model-misread-task"},
+          {"name": "spanish-language-quality"},
+          {"name": "notion-mcp-issue"},
+          {"name": "other"}
+        ]
+      }
+    },
+    "Summary": {
+      "rich_text": {}
+    },
+    "Workflow opportunities": {
+      "rich_text": {}
+    },
+    "Conversation chars": {
+      "number": {"format": "number"}
+    },
+    "Conversation": {
+      "rich_text": {}
+    },
+    "Language detected": {
+      "select": {
+        "options": [
+          {"name": "en"},
+          {"name": "es"},
+          {"name": "mixed"},
+          {"name": "unknown"}
+        ]
+      }
+    },
+    "Reviewed": {
+      "checkbox": {}
+    }
+  }
+}

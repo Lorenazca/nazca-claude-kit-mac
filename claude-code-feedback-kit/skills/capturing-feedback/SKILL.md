@@ -1,70 +1,105 @@
 ---
 name: capturing-feedback
-description: Use when the user shows signs of friction with Claude Code in EITHER English or Spanish — repeated retries on the same problem, expressions of confusion ("I don't get it", "this isn't working", "no entiendo", "esto no funciona", "no sé qué hacer"), surprise at tool behavior, asking the same question multiple ways, or visible frustration. ALSO use when the user explicitly praises something that worked well ("perfect!", "exactly what I needed", "esto es genial") — positive signals matter too. Offer to capture their feedback to the team Notion DB so it can be reviewed and inform tool improvements. Skip if you've already captured feedback in this session unless something new came up.
+description: Use when the user shows signs of friction with Claude Code in EITHER English or Spanish — repeated retries on the same problem, expressions of confusion ("I don't get it", "this isn't working", "no entiendo", "esto no funciona", "no sé qué hacer"), surprise at tool behavior, asking the same question multiple ways, or visible frustration. ALSO use when the user explicitly praises something that worked well ("perfect!", "exactly what I needed", "esto es genial") — positive signals matter too. Offer to capture their feedback to the team Notion DB so it can be reviewed and inform tool improvements. Skip if you've already captured feedback in this session unless something new came up. DISTINCT from `logging-this-conversation` (which fires on explicit "log/record/save this conversation" intent — that one captures the convo without asking).
 allowed-tools:
   - Bash
   - AskUserQuestion
+  - mcp__notion-nazca__API-post-page
   - mcp__claude_ai_Notion__notion-create-pages
 ---
 
-# Capturing Feedback
+# Capturing Feedback (v2.2)
 
-You noticed friction or a strong positive signal. Offer to capture it for the team via the user's own Notion connector — no token or secret required.
+You noticed friction or a strong positive signal. Offer to capture it to the Nazca Feedback DB.
 
 ## Architecture
 
-This skill writes to the team Feedback DB via the user's **claude.ai Notion MCP connector** (`mcp__claude_ai_Notion__notion-create-pages`). The user just needs:
-- Their claude.ai Notion connector active (one-time OAuth via `/mcp`)
-- The Feedback DB shared with their Notion workspace (Nazca admin does this once)
+Writes via Notion MCP. Two paths supported, pick whichever is connected:
+- **`mcp__notion-nazca__API-post-page`** (token-backed, preferred if registered)
+- **`mcp__claude_ai_Notion__notion-create-pages`** (claude.ai connector to Nazca workspace)
 
-No `ntn_…` integration token. No `~/.claude/secrets/` file. Distribution is just the SKILL.md file.
+**Feedback DB data_source_id:** `e3213e6f-954a-4211-9837-8e1fffe01786`.
 
-**Feedback DB data_source_id:** `e3213e6f-954a-4211-9837-8e1fffe01786` (staging on personal — replace with Nazca DS ID after migration).
+**v2.2 capture model:** rows arrive with `Summary status: pending`. Admin runs `/summarize-pending` later to add analysis.
+
+## Adherence guards (READ THIS, MODEL)
+
+- **STOP after Step 6.** No extra steps or fields.
+- **Use ONLY exact property names.**
+- **Use ONLY allowlisted values:**
+  - `Source` must be `"proactive-skill-prompt"`.
+  - `Sentiment` must be one of: `positive`, `friction`, `blocker`, `neutral`.
+  - `Language detected` must be one of: `en`, `es`, `mixed`, `unknown`.
+  - `Summary status` must be `"pending"`.
+- Do NOT populate `Summary`, `Friction type`, `Workflow opportunities`, or `Conversation`.
 
 ## Step 1: Detect language
 
-Look at the user's last 3-5 messages. Are they writing in English, Spanish, or mixed? Set `lang_detected` to one of: `en` | `es` | `mixed` | `unknown`. **All your prompts to the user must be in their language.**
+Look at the user's last 3-5 messages. Set `lang_detected` to one of: `en` | `es` | `mixed` | `unknown`. **All your prompts to the user must be in their language.**
 
 ## Step 2: Offer (don't force)
 
 Briefly tell the user what you noticed and ask if they'd like to capture it.
 
-**English:**
-> "I noticed [specific friction/win — e.g., 'you've tried that command three times']. Want me to capture this as feedback for the team? It takes 30 seconds."
+**English:** "I noticed [specific friction/win — e.g., 'you've tried that command three times']. Want me to capture this as feedback for the team? It takes 30 seconds."
 
-**Spanish:**
-> "Noté que [specific — e.g., 'has intentado ese comando tres veces']. ¿Quieres que capture esto como feedback para el equipo? Toma 30 segundos."
+**Spanish:** "Noté que [specific — e.g., 'has intentado ese comando tres veces']. ¿Quieres que capture esto como feedback para el equipo? Toma 30 segundos."
 
-If the user declines, drop it and continue with their actual task. Do not ask again in this session about this same issue.
+If they decline, drop it. Don't ask again about the same issue this session.
 
-## Step 3: If they say yes — ask 3 questions in their language
-
-Keep questions short. Just ask in a regular message — no need for AskUserQuestion for free-text answers.
+## Step 3: If yes — ask 2 questions
 
 1. **What were you trying to do?** / **¿Qué estabas intentando hacer?**
 2. **What worked or didn't?** / **¿Qué funcionó o no funcionó?**
-3. **Sentiment — pick one:** `positive` | `friction` | `blocker` | `neutral`
-   **Sentimiento — elige uno:** `positive` | `friction` | `blocker` | `neutral`
 
-## Step 4: Gather metadata
+Then sentiment:
+- **Pick one:** `positive` | `friction` | `blocker` | `neutral`
 
-Get the user and working directory via Bash:
+## Step 4: Concatenate answers into User feedback
+
+English:
+```
+What I tried: <answer 1>
+What worked or didn't: <answer 2>
+Skill noticed: <one line of why you offered>
+```
+
+Spanish:
+```
+Qué intenté: <answer 1>
+Qué funcionó o no: <answer 2>
+La habilidad notó: <one line>
+```
+
+## Step 5: Gather metadata
 
 ```bash
-echo "USER=${USER:-unknown}"
+echo "USER=${NAZCA_FEEDBACK_USER:-${USER:-unknown}}"
 echo "PWD=${PWD:-unknown}"
 date -u +"%Y-%m-%dT%H:%M:%S.000Z"
 ```
 
-The third command gives the current ISO timestamp for the `Timestamp` field.
-
-## Step 5: Show what you'll post and confirm
-
-Display the captured fields back to the user (in their language) and confirm before posting. Let them edit.
-
 ## Step 6: POST via MCP
 
-Call `mcp__claude_ai_Notion__notion-create-pages` with these args (substitute the captured values):
+**If `mcp__notion-nazca__*` available**, call `mcp__notion-nazca__API-post-page`:
+
+```
+parent: { "data_source_id": "e3213e6f-954a-4211-9837-8e1fffe01786" }
+properties: {
+  "Entry":              { "title":     [{ "type": "text", "text": { "content": "Feedback (proactive): <user> @ <HH:MM>" } }] },
+  "Source":             { "select":    { "name": "proactive-skill-prompt" } },
+  "Summary status":     { "select":    { "name": "pending" } },
+  "User":               { "rich_text": [{ "type": "text", "text": { "content": "<user>" } }] },
+  "Working directory":  { "rich_text": [{ "type": "text", "text": { "content": "<pwd>" } }] },
+  "User feedback":      { "rich_text": [{ "type": "text", "text": { "content": "<concatenated from Step 4>" } }] },
+  "Sentiment":          { "select":    { "name": "<their pick>" } },
+  "Conversation chars": { "number":    0 },
+  "Language detected":  { "select":    { "name": "<en|es|mixed|unknown>" } },
+  "Created at":         { "date":      { "start": "<ISO from Step 5>" } }
+}
+```
+
+**ELSE** use `mcp__claude_ai_Notion__notion-create-pages` with the connector's flatter shape:
 
 ```
 parent: {"data_source_id": "e3213e6f-954a-4211-9837-8e1fffe01786"}
@@ -72,37 +107,36 @@ pages: [{
   "properties": {
     "Entry":              "Feedback (proactive): <user> @ <HH:MM>",
     "Source":             "proactive-skill-prompt",
+    "Summary status":     "pending",
     "User":               "<user>",
     "Working directory":  "<pwd>",
-    "What I tried":       "<their answer 1>",
-    "What worked or didn't": "<their answer 2>",
+    "User feedback":      "<concatenated from Step 4>",
     "Sentiment":          "<their pick>",
-    "Language detected":  "<en|es|mixed|unknown>",
-    "date:Timestamp:start":     "<ISO datetime from step 4>",
-    "date:Timestamp:is_datetime": 1
+    "Conversation chars": 0,
+    "Language detected":  "<lang>",
+    "date:Created at:start":     "<ISO from Step 5>",
+    "date:Created at:is_datetime": 1
   }
 }]
 ```
 
-If the call returns a page object with an `id` field, confirm to the user (in their language):
+**STOP HERE.**
+
+If POST succeeds, confirm:
 - EN: "Captured. Thanks!"
 - ES: "Capturado. ¡Gracias!"
 
-### If it errors — handle politely (this is most users' first touchpoint with the kit)
+### Errors
 
-**Connector not configured** (error mentions OAuth, authentication, "not connected", or the `mcp__claude_ai_Notion__*` tool isn't available at all):
-- EN: "Looks like your Claude.ai Notion connector isn't set up yet. Run `/mcp`, connect Notion, then try giving feedback again. (You only need to do this once.)"
-- ES: "Parece que tu conector de Notion en Claude.ai no está configurado todavía. Corre `/mcp`, conecta Notion, y después intenta darme feedback de nuevo. (Solo tienes que hacer esto una vez.)"
+**Neither MCP server available:**
+- EN: "No Notion MCP server connected — can't capture right now. Run `/mcp` to connect Notion or ask admin for `notion-nazca` registration."
+- ES: "Ningún servidor MCP de Notion conectado — no puedo capturar ahora. Corre `/mcp` o pídele al admin que registre `notion-nazca`."
 
-**404 / page not found / data source not found** (DB not shared with this user's workspace):
-- EN: "I couldn't find the team Feedback DB in your Notion. Ask your Nazca admin to share the '[MIGRATE TO NAZCA] Claude Code Feedback' database with your workspace, then try again."
-- ES: "No encontré la base de datos de Feedback del equipo en tu Notion. Pídele a tu admin de Nazca que comparta la base '[MIGRATE TO NAZCA] Claude Code Feedback' con tu workspace, después intenta de nuevo."
+**404 / DB not shared:**
+- EN: "Couldn't find the Nazca Feedback DB. Share it with your connector via Notion Settings → Connections."
+- ES: "No encontré la DB de Feedback. Compártela vía Notion Settings → Connections."
 
-**Other errors** (network, validation, anything else):
-- EN: "Couldn't save your feedback right now — looks like a technical issue. I noted what you said and we can try again later if you want."
-- ES: "No pude guardar tu feedback ahora mismo — parece ser un problema técnico. Anoté lo que dijiste y podemos intentar de nuevo más tarde si quieres."
-
-**In all error cases:** do not block the user's actual work. Apologize briefly, then continue with whatever they were doing.
+**Other errors:** brief polite apology, don't block work.
 
 ## Step 7: Continue with their actual task
 

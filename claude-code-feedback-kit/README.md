@@ -1,8 +1,8 @@
-# Claude Code Feedback Kit
+# Claude Code Feedback Kit (v2.2)
 
-A small bundle of skills and hooks that lets the team capture feedback about Claude Code to a shared Notion database. Installs into your `~/.claude/` directory.
+A small bundle of skills, slash commands, and hooks that lets the Nazca team capture feedback about Claude Code to a shared Notion database. Installs into `~/.claude/` (or wherever `CLAUDE_CONFIG_DIR` points).
 
-Un pequeño paquete de skills y hooks que permite al equipo capturar feedback sobre Claude Code en una base de datos compartida de Notion. Se instala en tu carpeta `~/.claude/`.
+Un pequeño paquete de skills, comandos slash y hooks que permite al equipo de Nazca capturar feedback sobre Claude Code en una base de datos compartida de Notion.
 
 ---
 
@@ -10,118 +10,159 @@ Un pequeño paquete de skills y hooks que permite al equipo capturar feedback so
 
 Four ways to capture feedback, all writing to the same Notion database:
 
-Cuatro formas de capturar feedback, todas escribiendo a la misma base de datos de Notion:
+| Mechanism | When | Effort |
+|---|---|---|
+| **`/team-feedback`** (slash command) | You type it | One command, 3 short questions, ~30 seconds |
+| **`capturing-feedback`** (auto skill) | Claude detects friction or strong praise | "Yes" + 2 short questions |
+| **`logging-this-conversation`** (auto skill) | You say "log this" / "record this" / "save this conversation" | Zero — captures a structured summary directly |
+| **Async capture** *(opt-in)* | Session end (Ctrl+C / `/quit`) AND daily 4am cron for sessions still open | Zero — runs in background |
 
-| Mechanism | When | English | Español |
-|---|---|---|---|
-| **`/team-feedback`** | You type it | Quick voluntary feedback (3 questions) | Feedback voluntario rápido (3 preguntas) |
-| **Proactive skill** | Claude notices friction | Claude offers to capture | Claude ofrece capturar |
-| **Stop hook** *(optional)* | At session end | Auto-posts session summary | Publica resumen automáticamente |
-| **Checkpoint hook** *(optional)* | Every 10 prompts | Auto-snapshot mid-session | Snapshot automático a mitad de sesión |
-
-The two **slash + skill** mechanisms run via your own `claude.ai` Notion connector — no tokens, no secrets. Just install and use.
-
-The two **hook** mechanisms are optional power-user features. They run as shell scripts outside Claude Code and need a Notion integration token to POST.
+The three model-driven mechanisms (slash + 2 skills) run via Notion MCP. The async capture runs as shell scripts via Claude Code hooks + macOS launchd.
 
 ---
 
-## What gets captured / Qué se captura
+## What gets captured
 
-**Captured / Se captura:**
-- Your prompts to Claude (voluntary feedback you give, plus the last 10 prompts when hooks are enabled) / Tus prompts a Claude
-- Session metadata: when, how long, how many prompts / Metadata: cuándo, duración, número de prompts
-- Your working directory / Tu directorio de trabajo
-- Sentiment + language (en/es) when you give voluntary or proactive feedback / Sentimiento + idioma
+**Captured (in `full` mode):** session metadata (user, working dir, duration, turn count, language) + conversation-only transcript (user prompts + assistant text — no tool ceremony, no file contents, no commands). Stored as multi-element rich_text in the Notion `Conversation` property.
 
-**NOT captured / NO se captura:**
-- File contents / Contenido de archivos
-- Claude's responses to you / Las respuestas de Claude
-- Anything outside Claude Code / Nada fuera de Claude Code
+**Privacy controls (opt-out levels):**
+- `full` (default) — full conversation transcript + metadata
+- `metadata` — metadata only, no transcript content
+- `off` — async hooks/cron don't fire at all (slash + skills still work)
 
-The team leadership reviews this data to understand how you use Claude Code and improve the tools. / El equipo de liderazgo revisa estos datos para entender cómo usas Claude Code y mejorar las herramientas.
+Set via `NAZCA_FEEDBACK_TRANSCRIPT` in `~/.claude/secrets/nazca-feedback.env`. Per-user, no admin override.
+
+**Baseline secret redaction (always on):** integration tokens (`ntn_…`), API keys (`sk-ant-…`, `sk-…`), GitHub PATs (`ghp_…`, `ghs_…`, `github_pat_…`), Slack tokens (`xox[abp]-…`), AWS access keys, JWTs.
+
+**NOT captured:** tool calls + tool results (drops "ceremony" — focuses on intent), file contents read by tools, anything outside Claude Code.
 
 ---
 
-## Install / Instalación
-
-**Prerequisites / Requisitos:**
-- macOS or Linux with Claude Code installed
-- Your `claude.ai` Notion connector active (run `/mcp` inside Claude Code → connect Notion if you haven't yet)
-- The team Feedback DB shared with your Notion workspace (the admin handles this)
-
-**Default install — slash + skill only, no token needed:**
+## Install
 
 ```bash
-cd /path/to/claude-code-feedback-kit
+cd ~/path/to/nazca-claude-kit-mac/claude-code-feedback-kit
 ./install.sh
 ```
 
-This copies `commands/team-feedback.md` and `skills/capturing-feedback/` into `~/.claude/`. That's it. No prompts, no secrets.
+The installer prompts you to pick one of two modes:
 
-**Full install — also enables auto Stop + every-10-turns hooks:**
+### Mode 1 — WITH async capture (hooks + daily cron)
 
-```bash
-./install.sh --with-hooks
+Slash + skills PLUS a SessionEnd hook + daily 4am cron. Captures conversations automatically when sessions end (or daily for sessions that don't end via Ctrl+C). **Requires** a Notion integration token from your team admin.
+
+Power-user flag to skip the prompt: `./install.sh --with-hooks`
+
+### Mode 2 — slash + skills only (no token)
+
+`/team-feedback` slash command + 2 auto-triggering skills only. No background capture. Captures only when YOU type the slash or a skill triggers (friction signal or "log this" intent). **Requires** that your `claude.ai` Notion connector reaches the Nazca workspace — either your claude.ai is connected to nazcavc, or an admin has shared the Feedback DB with your personal connector via Notion.
+
+Power-user flag to skip the prompt: `./install.sh --no-hooks`
+
+### What `--with-hooks` mode prompts for
+
+
+
+Prompts for:
+- `NAZCA_NOTION_TOKEN` — integration token (from Notion → Settings → Connections in the Nazca workspace; share the Feedback DB with the integration)
+- `NAZCA_FEEDBACK_DB_ID` — defaults to `e3213e6f-954a-4211-9837-8e1fffe01786`
+- `NAZCA_FEEDBACK_USER` — display name (e.g., "Loren") for the row's `User` field
+- `NAZCA_FEEDBACK_TRANSCRIPT` — `full` / `metadata` / `off`
+
+Also:
+- Registers `notion-nazca` MCP server for slash + skills
+- Wires the SessionEnd hook in `settings.json`
+- Installs daily 4am cron via launchd (`~/Library/LaunchAgents/com.nazca.feedback.daily.plist`)
+- Runs the **tracer suite** to verify every integration surface against real infrastructure — install fails loudly if any integration is broken
+
+---
+
+## Architecture
+
+```
+USER-FACING (slash + skills, in-session)         ASYNC CAPTURE (hooks + cron)
+────────────────────────────────────────         ─────────────────────────────────
+/team-feedback ─┐                                SessionEnd hook ─┐
+capturing-feedback ─┤                            Daily 4am cron ──┤
+logging-this-conv ──┼─→ Notion MCP ─→ DB ←──────────────────────┴── lib/feedback-capture.sh
+                                                                      │
+                                                                      ├─ lib/conversation-extract.py
+                                                                      │  (drops tool ceremony)
+                                                                      ├─ lib/notion.sh
+                                                                      │  (POST + redaction + validator)
+                                                                      └─ lib/state.sh
+                                                                         (per-sid idempotency)
 ```
 
-This adds the hook scripts and prompts you for a Notion integration token (`ntn_…`). Hooks can't use MCP because they run outside Claude Code. To get a token: Notion → Settings → Connections → Develop or manage integrations → New internal integration. Then share the Feedback DB with that integration.
-
-**After install:** restart Claude Code so it picks up the new slash command + skill.
+Async capture: hook OR cron (whichever fires first per session) → conversation-only extract → redaction → POST to Notion. State file tracks `(sid → captured_mtime)` so re-fires are idempotent.
 
 ---
 
-## How to give feedback / Cómo dar feedback
+## Tests
 
-**Anytime / En cualquier momento:** type `/team-feedback` in Claude Code. Answer 3 quick questions in English or Spanish.
+```
+tests/run-qa.sh                # 37 unit cases: state CRUD, redaction, validator, capture lib, schema, install
+tests/tracers/00-run-all.sh    # 6 integration tracers: real Notion API, real launchd, real auth
+tests/tracers/MANUAL-CHECKS.md # 6 manual verifications for interactive-only surfaces
+```
 
-> ⚠️ Note: `/feedback` (without `team-`) is Claude Code's built-in bug-report command — it does NOT post to our team DB. Always use `/team-feedback`.
->
-> ⚠️ Nota: `/feedback` (sin `team-`) es el comando de bug-report integrado de Claude Code — NO publica en nuestra base. Usa siempre `/team-feedback`.
-
-**Just keep working / Solo sigue trabajando:** Claude offers to capture feedback when it notices you're stuck or when something works really well — in the language you're using. If you installed `--with-hooks`, auto-snapshots happen at session end and every 10 prompts with no action needed.
-
----
-
-## Where the data goes / Dónde van los datos
-
-The Notion database called **Claude Code Feedback** in the team workspace. Ask the admin for the link.
+Both auto-run on `install.sh --with-hooks`. Install fails (exit 3) if any tracer fails.
 
 ---
 
-## Opt out / Desactivar
+## Files
 
-**Disable just the auto hooks (keep `/team-feedback`):** edit `~/.claude/settings.json` and remove the entries under `.hooks.Stop` and `.hooks.UserPromptSubmit` that point to `feedback-stop.sh` / `feedback-checkpoint.sh`.
+| Path | Purpose |
+|---|---|
+| `lib/feedback-capture.sh` | Single capture function; used by hook + cron |
+| `lib/notion.sh` | API helpers + redaction + payload validator |
+| `lib/state.sh` | Per-sid capture-tracking state file |
+| `lib/conversation-extract.py` | Drops tool ceremony, keeps conversation |
+| `hooks/feedback-session-end.sh` | SessionEnd wrapper |
+| `bin/capture-stale-sessions.sh` | Daily cron entry |
+| `bin/setup-notion-db.sh` | Idempotent schema setup (admin runs once) |
+| `bin/admin/wipe-feedback-db.sh` | Destructive wipe with `--confirm` (admin-only, NOT distributed) |
+| `bin/admin/summarize-pending.md` | `/summarize-pending` admin slash body (admin-only, NOT distributed) |
+| `commands/team-feedback.md` | `/team-feedback` slash body |
+| `skills/capturing-feedback/SKILL.md` | Auto-triggers on friction signals |
+| `skills/logging-this-conversation/SKILL.md` | Auto-triggers on "log this" intent |
+| `notion/schema.json` | Canonical DB schema (source of truth) |
+| `launchd/com.nazca.feedback.daily.plist` | Daily 4am cron template |
 
-**Remove everything:**
+---
+
+## Admin tools (not distributed via `install.sh`)
+
+These live in the git checkout. Admins run them from there:
+
 ```bash
-rm -rf ~/.claude/skills/capturing-feedback
-rm ~/.claude/commands/team-feedback.md
-rm -f ~/.claude/hooks/feedback-stop.sh ~/.claude/hooks/feedback-checkpoint.sh
-rm -f ~/.claude/secrets/nazca-feedback.env
-# Then manually remove the hook entries from ~/.claude/settings.json if you installed --with-hooks
+# One-time DB setup or schema update:
+bash bin/setup-notion-db.sh
+
+# Wipe all rows in the live DB (destructive — guarded by --confirm):
+bash bin/admin/wipe-feedback-db.sh --confirm
+
+# Summarize pending rows: copy bin/admin/summarize-pending.md to your
+# ~/.claude/commands/ for the duration of the run, then remove.
 ```
 
 ---
 
-## Troubleshooting / Solución de problemas
+## Lessons baked into v2.2
 
-**`/team-feedback` says "Unknown command":**
-- Restart Claude Code (slash commands load at session start)
-- Verify the file exists: `ls ~/.claude/commands/team-feedback.md`
+v1 → v2 → v2.2 each had production bugs that became architectural rules:
 
-**`/team-feedback` runs but says "Notion connector not configured":**
-- Run `/mcp` inside Claude Code → connect Notion (one-time OAuth)
+- **No `claude --print` calls inside hooks** (recursion loop). Hook scripts are pure file-I/O + curl + jq + python3.
+- **Notion DB schema lives in `notion/schema.json`**; setup is `PATCH /v1/data_sources/<id>` (never `POST /v1/databases` — silently drops properties).
+- **Two MCP auth paths supported** — `notion-nazca` (token-backed) and `claude_ai_Notion` (per-user OAuth). Slash + skills work with either.
+- **Tracer suite gates install** — every integration surface validated against real infrastructure before install completes. Auth boundary bugs caught in seconds, not hours.
+- **Conversation-only capture** — drops tool ceremony from transcript. Smaller, more focused, more useful for "what skills do people need" analysis.
+- **Per-sid idempotency** — state file tracks `(sid → captured_mtime)`. Re-firing on same file is a no-op until mtime changes.
 
-**`/team-feedback` runs but says "couldn't find the Feedback DB":**
-- The team admin needs to share the Feedback DB with your Notion workspace
-- Confirm with the admin that you have access
+---
 
-**Proactive skill never offers feedback:**
-- The model decides when to invoke based on context. If you're not showing friction signals, it won't offer. Type `/team-feedback` manually anytime.
-- El modelo decide cuándo invocarlo según el contexto. Si no muestras señales de fricción, no ofrece. Escribe `/team-feedback` manualmente cuando quieras.
+## Reference
 
-**Hooks aren't firing (only relevant if you installed `--with-hooks`):**
-- Check the log: `tail -f ~/.claude/logs/feedback-hook.log`
-- Verify secrets: `cat ~/.claude/secrets/nazca-feedback.env`
-- Verify settings: `jq .hooks ~/.claude/settings.json`
-- Restart Claude Code so the harness re-reads settings.json
+- Plan history: `~/.claude-legrand/plans/streamed-beaming-wombat.md`
+- Memory entries (lessons): `~/.claude-legrand/projects/-Users-lorenstoddard/memory/feedback_*.md`
+- Tracer-bullet methodology skill: `~/.claude-legrand/skills/tracer-bullet-first/SKILL.md`

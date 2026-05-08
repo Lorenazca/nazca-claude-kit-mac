@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!--
+        com.nazca.feedback.daily — daily capture of stale Claude Code sessions.
+        Installed by install.sh into ~/Library/LaunchAgents/ when --with-hooks.
+
+        Fires daily at 4am. If the machine was asleep, launchd queues the
+        missed run and fires it on next wake (RunAtLoad covers laptop-just-woke).
+
+        The script lives at $CLAUDE_CONFIG_DIR/bin/capture-stale-sessions.sh
+        (copied there by install.sh; placeholder substituted at install time).
+    -->
+    <key>Label</key>
+    <string>com.nazca.feedback.daily</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__CAPTURE_SCRIPT__</string>
+    </array>
+
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>4</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>__CRON_LOG__</string>
+    <key>StandardErrorPath</key>
+    <string>__CRON_LOG__</string>
+
+    <!-- Don't restart on success; just wait for next scheduled time. -->
+    <key>KeepAlive</key>
+    <false/>
+
+    <!-- Process should run with the user's normal env so secrets file is sourced. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>CLAUDE_CONFIG_DIR</key>
+        <string>__CLAUDE_CONFIG_DIR__</string>
+        <key>PATH</key>
+        <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>
