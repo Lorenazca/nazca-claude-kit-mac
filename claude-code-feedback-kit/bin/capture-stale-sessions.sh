@@ -5,6 +5,11 @@
 # Runs from launchd (com.nazca.feedback.daily.plist) at 4am daily.
 # If the machine was asleep at 4am, launchd retries on next wake.
 #
+# 4am is LOCAL time (per-user), not UTC. Intentional — each user captures
+# their own day's sessions in their own timezone; the session-end hook
+# backstops sessions that don't fire under the cron (e.g. laptop asleep at 4am).
+# Don't "fix" this to UTC.
+#
 # Logic:
 #   1. Find all .jsonl files under ~/.claude-legrand/projects/* modified
 #      in the last 26 hours (24 + slack).

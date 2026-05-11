@@ -18,6 +18,8 @@ Writes via Notion MCP. Two paths supported, pick whichever is connected:
 - **`mcp__notion-nazca__API-post-page`** (token-backed, preferred if registered)
 - **`mcp__claude_ai_Notion__notion-create-pages`** (claude.ai connector to Nazca workspace)
 
+If neither tool name matches what `/mcp` shows on the user's machine, the connector is named differently (e.g. on Claude Cowork / Factory the prefix may be `mcp__88909cc3-*__notion-create-pages`). Tell the user to run `/mcp`, confirm the Notion tool ID, and pass that name when retrying — the payload shape is identical.
+
 **Feedback DB data_source_id:** `e3213e6f-954a-4211-9837-8e1fffe01786`.
 
 **v2.2 capture model:** rows arrive with `Summary status: pending`. Admin runs `/summarize-pending` later to add analysis.

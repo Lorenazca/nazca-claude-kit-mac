@@ -1,8 +1,14 @@
-# Nazca Claude Code Kit
+# Nazca Claude Code Kit (macOS)
 
 The full toolkit for Nazca team members using Claude Code: feedback capture, financial/investment/data analysis skills, EDGAR MCP, and reference docs. One installer.
 
 El kit completo de Claude Code para el equipo de Nazca: captura de feedback, skills de análisis financiero/inversión/datos, MCP de EDGAR, y documentación de referencia. Un solo instalador.
+
+> **Windows users:** this repo is macOS-only (Mode 1 uses launchd, which doesn't exist on Windows). The Windows port lives at [`Lorenazca/nazca-claude-kit-windows`](https://github.com/Lorenazca/nazca-claude-kit-windows) and uses Task Scheduler instead of launchd. Mode 2 (slash + skills, no hooks) works on either platform regardless.
+
+## Team admin
+
+Each team designates **one admin** who owns the Notion integration token, runs the admin tools (`bin/setup-notion-db.sh`, `bin/admin/*`), and handles token rotation. Suggested: ML Trainee author for Technical, IT/Ops lead for Finance. See [`claude-code-feedback-kit/docs/token-management.md`](claude-code-feedback-kit/docs/token-management.md) for the full admin runbook.
 
 ---
 
@@ -157,15 +163,44 @@ Settings → Integrations).
 
 ---
 
-## Opt out
+## Uninstall
 
-**Mode 1 only — turn off auto-capture without uninstalling slash + skills:**
-Set `NAZCA_FEEDBACK_TRANSCRIPT=off` in `~/.claude/secrets/nazca-feedback.env`. Hooks + cron will no-op; `/team-feedback` and the skills keep working.
+The kit ships with a built-in uninstaller. From the repo root:
 
-**Mode 1 only — uninstall the cron:**
 ```bash
-launchctl unload ~/Library/LaunchAgents/com.nazca.feedback.daily.plist
-rm ~/Library/LaunchAgents/com.nazca.feedback.daily.plist
+./install.sh --uninstall          # interactive, prompts before removing
+./install.sh --uninstall --yes    # no prompts, scripted use
 ```
 
-**Remove everything (any mode):** see `claude-code-feedback-kit/README.md`.
+The uninstaller is idempotent (safe to run twice; missing pieces silently skipped) and reports each item it removed. It does NOT touch:
+- Nazca workspace skills under `~/Nazca/.claude/skills/`
+- EDGAR MCP config at `~/Nazca/.mcp.json`
+- SOLID + Tracer Bullet reference docs
+- The Notion integration token itself — that stays valid until you revoke it at Notion → Settings → Connections.
+
+After running, **restart Claude Code** so it drops the slash + skills from active sessions.
+
+### Mode 1 only — turn off auto-capture without a full uninstall
+
+If you just want hooks + cron to stop firing but keep `/team-feedback` + skills working: set `NAZCA_FEEDBACK_TRANSCRIPT=off` in `~/.claude/secrets/nazca-feedback.env`.
+
+### What `--uninstall` removes (for the curious)
+
+In `${CLAUDE_CONFIG_DIR:-~/.claude}/`:
+- `commands/team-feedback.md`
+- `skills/capturing-feedback/`, `skills/logging-this-conversation/`
+- `hooks/feedback-*.sh` (current + legacy filenames)
+- `lib/feedback-capture.sh`, `state.sh`, `notion.sh`, `conversation-extract.py`
+- `bin/capture-stale-sessions.sh`
+- `notion/schema.json`, `state/feedback-capture.json`
+- `logs/feedback-hook.log`, `logs/feedback-cron.log`
+- `secrets/nazca-feedback.env`
+- Strips `feedback-*` hook wirings from `settings.json` (writes a `.bak.uninstall.<timestamp>` first)
+
+Also:
+- Unloads + removes `~/Library/LaunchAgents/com.nazca.feedback.daily.plist`
+- Runs `claude mcp remove notion-nazca --scope user`
+
+### Manual fallback (only if `--uninstall` isn't an option)
+
+If you can't run the installer (e.g. lost the git clone), the operations above are all individually runnable from a shell — the bullet list IS the checklist. An assistant in Claude Code can read this section and walk you through each step interactively.

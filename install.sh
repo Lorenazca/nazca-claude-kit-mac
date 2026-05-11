@@ -36,17 +36,31 @@ CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 # Args
 # ──────────────────────────────────────────────────────────────────────────────
 WITH_HOOKS=""  # tri-state: "" (unset → prompt), "true", "false"
+UNINSTALL=false
+ASSUME_YES=false
 for arg in "$@"; do
   case "$arg" in
     --with-hooks) WITH_HOOKS=true ;;
     --no-hooks)   WITH_HOOKS=false ;;
+    --uninstall)  UNINSTALL=true ;;
+    -y|--yes)     ASSUME_YES=true ;;
     -h|--help)
       cat <<EOF
-Usage: $0 [--with-hooks | --no-hooks]
+Usage: $0 [--with-hooks | --no-hooks | --uninstall] [-y|--yes]
+
+Install:
   (no flag)     Prompts you to pick Mode 1 (hooks + cron + token) or Mode 2
                 (slash + skills only, no token).
   --with-hooks  Skip prompt; install Mode 1.
   --no-hooks    Skip prompt; install Mode 2.
+
+Uninstall:
+  --uninstall   Remove the Feedback Kit from this machine. Strips slash +
+                skills + commands + (Mode 1 only:) hooks + lib + cron +
+                launchd + secrets + notion-nazca MCP server. Idempotent —
+                missing pieces are silently skipped. Nazca workspace skills,
+                EDGAR MCP, and SOLID docs are NOT touched.
+  -y, --yes     Skip the interactive confirmation when uninstalling.
 
 Other phases (Nazca skills, EDGAR MCP, SOLID docs) install regardless of
 mode and skip if already present.
@@ -55,6 +69,149 @@ EOF
     *) echo "Unknown flag: $arg" >&2; exit 1 ;;
   esac
 done
+
+if $UNINSTALL && [ -n "$WITH_HOOKS" ]; then
+  echo "Error: --uninstall cannot be combined with --with-hooks/--no-hooks." >&2
+  exit 1
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Uninstall branch — runs before install banner, exits when done.
+# ──────────────────────────────────────────────────────────────────────────────
+if $UNINSTALL; then
+  echo "════════════════════════════════════════════════════════════════════════"
+  echo "Nazca Feedback Kit — Uninstall"
+  echo "════════════════════════════════════════════════════════════════════════"
+  echo ""
+  echo "This will remove (where present, silently skipped where missing):"
+  echo "  • $CLAUDE_DIR/commands/team-feedback.md"
+  echo "  • $CLAUDE_DIR/skills/capturing-feedback/"
+  echo "  • $CLAUDE_DIR/skills/logging-this-conversation/"
+  echo "  • $CLAUDE_DIR/hooks/feedback-*.sh"
+  echo "  • $CLAUDE_DIR/lib/feedback-capture.sh, state.sh, notion.sh, conversation-extract.py"
+  echo "  • $CLAUDE_DIR/bin/capture-stale-sessions.sh"
+  echo "  • $CLAUDE_DIR/notion/schema.json"
+  echo "  • $CLAUDE_DIR/state/feedback-capture.json"
+  echo "  • $CLAUDE_DIR/logs/feedback-*.log"
+  echo "  • $CLAUDE_DIR/secrets/nazca-feedback.env  (contains your Notion token)"
+  echo "  • feedback-* hook wirings in $CLAUDE_DIR/settings.json (.bak written first)"
+  echo "  • $HOME/Library/LaunchAgents/com.nazca.feedback.daily.plist (unloaded first)"
+  echo "  • notion-nazca MCP server registration"
+  echo ""
+  echo "NOT touched:"
+  echo "  • Nazca workspace skills under $NAZCA_DIR/.claude/skills/"
+  echo "  • EDGAR MCP config at $NAZCA_DIR/.mcp.json"
+  echo "  • SOLID + Tracer Bullet reference docs"
+  echo "  • The Notion integration token itself (still valid until revoked in Notion UI)"
+  echo "  • Any other MCP servers (claude_ai_Notion, etc.)"
+  echo ""
+
+  if ! $ASSUME_YES; then
+    read -r -p "Proceed with uninstall? [y/N] " yn
+    yn=${yn:-N}
+    if [[ ! "$yn" =~ ^[Yy]$ ]]; then
+      echo "Aborted."
+      exit 0
+    fi
+  fi
+  echo ""
+
+  REMOVED=0
+  rm_if() {
+    if [ -e "$1" ]; then
+      rm -rf "$1" && echo "  ✓ removed $1" && REMOVED=$((REMOVED+1))
+    fi
+  }
+
+  # 1. Slash + skills
+  rm_if "$CLAUDE_DIR/commands/team-feedback.md"
+  rm_if "$CLAUDE_DIR/skills/capturing-feedback"
+  rm_if "$CLAUDE_DIR/skills/logging-this-conversation"
+
+  # 2. Hooks (current + legacy names)
+  for hook in feedback-session-end.sh feedback-stop.sh feedback-checkpoint.sh feedback-long-session.sh; do
+    rm_if "$CLAUDE_DIR/hooks/$hook"
+  done
+
+  # 3. lib
+  for libf in feedback-capture.sh state.sh notion.sh conversation-extract.py; do
+    rm_if "$CLAUDE_DIR/lib/$libf"
+  done
+
+  # 4. cron script + state + logs
+  rm_if "$CLAUDE_DIR/bin/capture-stale-sessions.sh"
+  rm_if "$CLAUDE_DIR/notion/schema.json"
+  rm_if "$CLAUDE_DIR/state/feedback-capture.json"
+  for log in feedback-hook.log feedback-cron.log; do
+    rm_if "$CLAUDE_DIR/logs/$log"
+  done
+
+  # 5. Secrets file
+  rm_if "$CLAUDE_DIR/secrets/nazca-feedback.env"
+
+  # 6. settings.json — strip feedback-* hook wirings
+  SETTINGS_FILE="$CLAUDE_DIR/settings.json"
+  if [ -f "$SETTINGS_FILE" ] && command -v jq >/dev/null 2>&1; then
+    if jq -e '
+      (.hooks // {}) as $h
+      | [
+          ($h.SessionEnd      // []),
+          ($h.UserPromptSubmit // []),
+          ($h.Stop            // [])
+        ]
+      | flatten
+      | map(.hooks[]?.command // "")
+      | any(test("feedback-(stop|session-end|checkpoint|long-session|capture)"))
+    ' "$SETTINGS_FILE" >/dev/null 2>&1; then
+      cp "$SETTINGS_FILE" "$SETTINGS_FILE.bak.uninstall.$(date +%Y%m%d%H%M%S)"
+      TMP=$(mktemp)
+      jq '
+        .hooks //= {}
+        | (["SessionEnd","UserPromptSubmit","Stop"]) as $keys
+        | reduce $keys[] as $k (.;
+            .hooks[$k] = (
+              (.hooks[$k] // [])
+              | map(select((.hooks[]?.command // "") | test("feedback-(stop|session-end|checkpoint|long-session|capture)") | not))
+            )
+            | if (.hooks[$k] | length) == 0 then del(.hooks[$k]) else . end
+          )
+      ' "$SETTINGS_FILE" > "$TMP" && mv "$TMP" "$SETTINGS_FILE"
+      echo "  ✓ stripped feedback-* hook wirings from settings.json (.bak written)"
+      REMOVED=$((REMOVED+1))
+    fi
+  fi
+
+  # 7. launchd
+  PLIST="$HOME/Library/LaunchAgents/com.nazca.feedback.daily.plist"
+  if [ -f "$PLIST" ]; then
+    launchctl unload "$PLIST" 2>/dev/null || true
+    rm -f "$PLIST"
+    echo "  ✓ unloaded + removed $PLIST"
+    REMOVED=$((REMOVED+1))
+  fi
+
+  # 8. notion-nazca MCP server
+  if command -v claude >/dev/null 2>&1; then
+    if claude mcp list 2>/dev/null | grep -q "^notion-nazca: "; then
+      if claude mcp remove notion-nazca --scope user >/dev/null 2>&1; then
+        echo "  ✓ removed notion-nazca MCP server"
+        REMOVED=$((REMOVED+1))
+      else
+        echo "  ! couldn't remove notion-nazca MCP — remove manually: claude mcp remove notion-nazca --scope user"
+      fi
+    fi
+  fi
+
+  echo ""
+  if [ $REMOVED -eq 0 ]; then
+    echo "Nothing to remove — kit not installed on this machine."
+  else
+    echo "✓ Uninstalled $REMOVED items. Restart Claude Code so it drops the slash + skills."
+    echo "  Note: your Notion integration token is still valid until you revoke it at"
+    echo "        Notion → Settings → Connections."
+  fi
+  exit 0
+fi
 
 echo "════════════════════════════════════════════════════════════════════════"
 echo "Nazca Claude Code Kit — Installer"

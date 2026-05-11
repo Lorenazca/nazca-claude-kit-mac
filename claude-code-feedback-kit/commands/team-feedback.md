@@ -11,7 +11,7 @@ This command writes to the team Feedback DB via Notion MCP. Two MCP paths are su
 - **`mcp__notion-nazca__API-post-page`** — token-backed MCP server, scoped to the Nazca workspace. Registered automatically by `install.sh --with-hooks`. Use this if available.
 - **`mcp__claude_ai_Notion__notion-create-pages`** — claude.ai Notion connector. Use this if `notion-nazca` isn't registered AND your claude.ai is connected to the Nazca workspace.
 
-Run `/mcp` to see which servers are connected. If neither path reaches the Feedback DB, see error guidance below.
+Run `/mcp` to see which servers are connected. The connector tool name varies by environment — on Claude Cowork / Factory the prefix may look like `mcp__88909cc3-*__notion-create-pages`. Use whichever Notion-creating tool `/mcp` shows; payload shape is identical. If neither path reaches the Feedback DB, see error guidance below.
 
 **Feedback DB data_source_id:** `e3213e6f-954a-4211-9837-8e1fffe01786` (Nazca workspace).
 

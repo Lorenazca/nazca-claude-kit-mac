@@ -7,8 +7,6 @@
 #                                              values are in the schema allowlists.
 #                                              Echoes "ok" or non-zero with errors.
 #   notion_create_page PAYLOAD     - POST /v1/pages, echoes new page id.
-#   notion_post_chunked_blocks PAGE_ID TEXT - chunk text into <=1900-char
-#                                              code blocks, append as children.
 #   notion_archive_page PAGE_ID    - PATCH page in_trash:true (used by admin wipe).
 #
 # Requires NAZCA_NOTION_TOKEN in env.
@@ -141,67 +139,6 @@ notion_create_page() {
   fi
   jq -r '.id' "$resp"
   rm -f "$resp"
-}
-
-# notion_post_chunked_blocks PAGE_ID TEXT — chunks TEXT into ~1900-char windows
-# and appends each as a code block child of PAGE_ID.
-notion_post_chunked_blocks() {
-  local page_id="$1"
-  local text="$2"
-
-  if [ -z "$text" ]; then return 0; fi
-
-  # Use python to chunk by char count (handles unicode safely).
-  local chunks_file; chunks_file=$(mktemp)
-  python3 -c '
-import sys, json
-text = sys.stdin.read()
-WINDOW = 1900
-chunks = [text[i:i+WINDOW] for i in range(0, len(text), WINDOW)]
-print(json.dumps(chunks))
-' <<< "$text" > "$chunks_file"
-
-  local total_chunks
-  total_chunks=$(jq -r 'length' "$chunks_file")
-  if [ "$total_chunks" -eq 0 ]; then
-    rm -f "$chunks_file"
-    return 0
-  fi
-
-  # Build PATCH payload with all chunks as code blocks
-  local children_json
-  children_json=$(jq -c '
-    [ .[] | {
-        object: "block",
-        type: "code",
-        code: {
-          language: "plain text",
-          rich_text: [{type: "text", text: {content: .}}]
-        }
-      }
-    ]
-  ' "$chunks_file")
-  rm -f "$chunks_file"
-
-  local patch_payload
-  patch_payload=$(jq -c -n --argjson children "$children_json" '{children: $children}')
-
-  local resp; resp=$(mktemp)
-  local code
-  code=$(curl -sS -o "$resp" -w "%{http_code}" \
-    -X PATCH "$NOTION_API_BASE/blocks/$page_id/children" \
-    -H "Authorization: Bearer $NAZCA_NOTION_TOKEN" \
-    -H "Notion-Version: $NOTION_API_VERSION" \
-    -H "Content-Type: application/json" \
-    -d "$patch_payload")
-  if [ "$code" != "200" ]; then
-    echo "notion: PATCH blocks/$page_id/children -> HTTP $code" >&2
-    cat "$resp" >&2
-    rm -f "$resp"
-    return 1
-  fi
-  rm -f "$resp"
-  echo "$total_chunks"
 }
 
 # notion_archive_page PAGE_ID — sets in_trash:true on a page.
