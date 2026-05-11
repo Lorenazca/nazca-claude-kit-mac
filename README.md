@@ -10,11 +10,11 @@ El kit completo de Claude Code para el equipo de Nazca: captura de feedback, ski
 
 | Path | What it is |
 |---|---|
-| `claude-code-feedback-kit/` | Slash command + proactive skill + auto-recording hooks for capturing how the team uses Claude Code (writes to "Claude Code Feedback" DB in Nazca Notion) |
+| `claude-code-feedback-kit/` | Source files for the feedback kit (slash + skills + optional hooks/cron). Module reference; no installer of its own. |
 | `nazca-skills/` | Four project-scoped skills that load when Claude is started from `~/Nazca/` |
 | `nazca-mcp/edgartools.json.template` | EDGAR (SEC filing data) MCP server config |
 | `docs/solid-tracer-bullet/` | SOLID principles + Tracer Bullet methodology reference docs |
-| `install.sh` | Master installer that wires everything up |
+| `install.sh` | **Single master installer.** Drives all four phases below. |
 
 ---
 
@@ -26,11 +26,11 @@ El kit completo de Claude Code para el equipo de Nazca: captura de feedback, ski
 |---|---|---|
 | Claude Code | https://claude.com/claude-code | Hosts everything |
 | Homebrew | `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"` | Package manager (macOS) |
-| `jq` | `brew install jq` | Parses JSON in the auto-recording hooks |
+| `jq` | `brew install jq` | Required for Mode 1 hooks; otherwise nice-to-have |
 | `uv` | `curl -LsSf https://astral.sh/uv/install.sh \| sh` | Runs the EDGAR MCP server (Claude Code path only) |
 | `node` + `npm` | `brew install node` | Optional — for Smithery skill installs (we ship bundled, so not strictly required) |
-| `python3` | `brew install python@3.11` | Some skills use Python under the hood |
-| Claude.ai Notion connector | inside Claude Code: `/mcp` → connect Notion | Lets `/team-feedback` post via your account |
+| `python3` | `brew install python@3.11` | Some skills use Python; required for Mode 1 hooks |
+| Claude.ai Notion connector | inside Claude Code: `/mcp` → connect Notion | Lets `/team-feedback` post via your account. Must reach the Nazca workspace (nazcavc) |
 
 **Run:**
 ```bash
@@ -39,12 +39,23 @@ cd nazca-claude-kit
 ./install.sh
 ```
 
-The installer will prompt for:
-1. The team Notion integration token (`ntn_…`) — for the auto-recording hooks
-2. The Feedback DB data_source_id — for the same hooks
-3. Your name + email — for SEC EDGAR identification (their requirement)
+The installer will prompt:
+
+1. **Feedback Kit mode** — pick `[1]` (with hooks + daily cron) or `[2]` (slash + skills only, no token). Skip with `--with-hooks` or `--no-hooks`.
+2. If you picked Mode 1: Notion integration token, Feedback DB data_source_id (default fine), display name, transcript mode (`full` / `metadata` / `off`).
+3. Your name + email — for SEC EDGAR identification (their requirement).
 
 Then **restart Claude Code** so it picks up the new commands + skills.
+
+### Idempotent re-runs
+
+Re-running `./install.sh` does the right thing automatically:
+
+- **Feedback Kit slash + skills**: always refreshed (canonical upgrade path).
+- **Feedback Kit Mode 1 secrets** (`~/.claude/secrets/nazca-feedback.env`): existing token / user / transcript values are reused silently; you only get prompted for any value that isn't there yet.
+- **Nazca workspace skills** (Phase 2): each skill is checked individually. If `~/Nazca/.claude/skills/<skill>/` already exists, it's left alone — your customizations are not overwritten. Delete the dir to force a fresh install.
+- **EDGAR `~/Nazca/.mcp.json`** (Phase 3): skipped if it exists. Delete it to reconfigure.
+- **SOLID docs** (Phase 4): skipped if the directory exists.
 
 ---
 
@@ -53,7 +64,8 @@ Then **restart Claude Code** so it picks up the new commands + skills.
 **User-level (`~/.claude/`)** — loads in EVERY Claude Code session:
 - `/team-feedback` slash command
 - `capturing-feedback` skill (auto-triggers on friction)
-- Stop hook + every-10-turns checkpoint hook
+- `logging-this-conversation` skill (triggers when you say "log this" / "record this")
+- Mode 1 only: SessionEnd hook + daily 4am launchd cron (auto-capture)
 
 **Nazca-scoped (`~/Nazca/.claude/skills/`)** — only loads when you `cd ~/Nazca && claude`:
 - `analyzing-financial-statements`
@@ -135,9 +147,9 @@ Settings → Integrations).
 
 **"Connector not configured":** run `/mcp` and connect Notion (one-time OAuth).
 
-**"Couldn't find the team Feedback DB":** the DB needs to be shared with your Notion workspace by the Nazca admin (one-click via Notion's share menu on the DB).
+**"Couldn't find the team Feedback DB":** the DB needs to be shared with your Notion workspace by the Nazca admin (one-click via Notion's share menu on the DB), OR your `claude.ai` Notion connector needs to be connected to the **nazcavc** workspace.
 
-**Hook not firing:** check `~/.claude/logs/feedback-hook.log` — usually a token issue.
+**Mode 1 hook not firing:** check `~/.claude/logs/feedback-hook.log` — usually a token issue.
 
 **EDGAR MCP not working in Claude Code:** install `uv` (`curl -LsSf https://astral.sh/uv/install.sh | sh`) and re-run installer. Confirm `~/Nazca/.mcp.json` exists and has your name+email in `EDGAR_IDENTITY`.
 
@@ -147,6 +159,13 @@ Settings → Integrations).
 
 ## Opt out
 
-Disable hooks but keep `/team-feedback`: edit `~/.claude/settings.json`, remove `feedback-stop.sh` and `feedback-checkpoint.sh` entries from `.hooks.Stop` and `.hooks.UserPromptSubmit`.
+**Mode 1 only — turn off auto-capture without uninstalling slash + skills:**
+Set `NAZCA_FEEDBACK_TRANSCRIPT=off` in `~/.claude/secrets/nazca-feedback.env`. Hooks + cron will no-op; `/team-feedback` and the skills keep working.
 
-Remove everything: see `claude-code-feedback-kit/README.md` "Opt out" section.
+**Mode 1 only — uninstall the cron:**
+```bash
+launchctl unload ~/Library/LaunchAgents/com.nazca.feedback.daily.plist
+rm ~/Library/LaunchAgents/com.nazca.feedback.daily.plist
+```
+
+**Remove everything (any mode):** see `claude-code-feedback-kit/README.md`.

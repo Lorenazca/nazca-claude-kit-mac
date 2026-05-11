@@ -1,8 +1,10 @@
-# Claude Code Feedback Kit (v2.2)
+# Claude Code Feedback Kit (v2.2) — module reference
 
-A small bundle of skills, slash commands, and hooks that lets the Nazca team capture feedback about Claude Code to a shared Notion database. Installs into `~/.claude/` (or wherever `CLAUDE_CONFIG_DIR` points).
+Module-level reference for the feedback kit. **No installer of its own** — install via the repo-root `../install.sh` (a single master installer covers everything in this repo).
 
-Un pequeño paquete de skills, comandos slash y hooks que permite al equipo de Nazca capturar feedback sobre Claude Code en una base de datos compartida de Notion.
+This README documents the kit's internals — capture mechanisms, file layout, architecture, admin tooling, and lessons learned. Useful when debugging the kit or extending it; not needed for end-user install.
+
+> Para instalar, corre el instalador maestro en la raíz del repo (`../install.sh`). Este archivo documenta los internals del kit.
 
 ---
 
@@ -40,40 +42,25 @@ Set via `NAZCA_FEEDBACK_TRANSCRIPT` in `~/.claude/secrets/nazca-feedback.env`. P
 
 ## Install
 
+Run the repo-root installer:
+
 ```bash
-cd ~/path/to/nazca-claude-kit-mac/claude-code-feedback-kit
+cd ~/path/to/nazca-claude-kit-mac
 ./install.sh
 ```
 
-The installer prompts you to pick one of two modes:
+The master installer prompts you to pick one of two modes for this kit:
 
-### Mode 1 — WITH async capture (hooks + daily cron)
+- **Mode 1 — WITH async capture (hooks + daily cron):** slash + skills PLUS a SessionEnd hook + daily 4am cron. Captures conversations automatically when sessions end (or daily for sessions that don't end via Ctrl+C). **Requires** a Notion integration token from your team admin. Power-user flag: `./install.sh --with-hooks`.
+- **Mode 2 — slash + skills only:** `/team-feedback` + 2 auto-triggering skills only. No background capture, no token. **Requires** your `claude.ai` Notion connector reaches the Nazca workspace (or an admin has shared the Feedback DB with your personal connector). Power-user flag: `./install.sh --no-hooks`.
 
-Slash + skills PLUS a SessionEnd hook + daily 4am cron. Captures conversations automatically when sessions end (or daily for sessions that don't end via Ctrl+C). **Requires** a Notion integration token from your team admin.
-
-Power-user flag to skip the prompt: `./install.sh --with-hooks`
-
-### Mode 2 — slash + skills only (no token)
-
-`/team-feedback` slash command + 2 auto-triggering skills only. No background capture. Captures only when YOU type the slash or a skill triggers (friction signal or "log this" intent). **Requires** that your `claude.ai` Notion connector reaches the Nazca workspace — either your claude.ai is connected to nazcavc, or an admin has shared the Feedback DB with your personal connector via Notion.
-
-Power-user flag to skip the prompt: `./install.sh --no-hooks`
-
-### What `--with-hooks` mode prompts for
-
-
-
-Prompts for:
-- `NAZCA_NOTION_TOKEN` — integration token (from Notion → Settings → Connections in the Nazca workspace; share the Feedback DB with the integration)
+Mode 1 prompts for:
+- `NAZCA_NOTION_TOKEN` — integration token (Notion → Settings → Connections in the Nazca workspace; share the Feedback DB with the integration)
 - `NAZCA_FEEDBACK_DB_ID` — defaults to `e3213e6f-954a-4211-9837-8e1fffe01786`
 - `NAZCA_FEEDBACK_USER` — display name (e.g., "Loren") for the row's `User` field
 - `NAZCA_FEEDBACK_TRANSCRIPT` — `full` / `metadata` / `off`
 
-Also:
-- Registers `notion-nazca` MCP server for slash + skills
-- Wires the SessionEnd hook in `settings.json`
-- Installs daily 4am cron via launchd (`~/Library/LaunchAgents/com.nazca.feedback.daily.plist`)
-- Runs the **tracer suite** to verify every integration surface against real infrastructure — install fails loudly if any integration is broken
+Mode 1 also registers the `notion-nazca` MCP server, wires the SessionEnd hook in `settings.json`, installs the daily cron via launchd (`~/Library/LaunchAgents/com.nazca.feedback.daily.plist`), and runs the **tracer suite** to verify every integration surface against real infrastructure — install fails loudly if any integration is broken.
 
 ---
 
@@ -106,7 +93,7 @@ tests/tracers/00-run-all.sh    # 6 integration tracers: real Notion API, real la
 tests/tracers/MANUAL-CHECKS.md # 6 manual verifications for interactive-only surfaces
 ```
 
-Both auto-run on `install.sh --with-hooks`. Install fails (exit 3) if any tracer fails.
+The tracer suite auto-runs when the master installer is run in Mode 1. Install fails (exit 3) if any tracer fails. The unit suite (`tests/run-qa.sh`) is run manually by maintainers, not at install time.
 
 ---
 

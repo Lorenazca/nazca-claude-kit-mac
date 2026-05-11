@@ -1,41 +1,58 @@
 #!/usr/bin/env bash
-# install.sh — Master installer for the Nazca Claude Code kit.
+# install.sh — Single master installer for the Nazca Claude Code kit.
 #
-# Installs in this order:
-#   0. Pre-flight checks (warns about missing system prereqs, doesn't auto-install)
-#   1. Claude Code Feedback Kit — runs the inner kit's installer with NO flag,
-#      so the user picks Mode 1 (with hooks + token) or Mode 2 (slash + skills
-#      only, no token) interactively. Master takes --with-hooks/--no-hooks
-#      flags to skip that prompt for scripted/automated installs.
-#   2. Nazca workspace skills (analyzing-financial-statements, investment-analysis,
-#      ai-data-analyst, statistical-analysis) → ~/Nazca/.claude/skills/
-#   3. EDGAR MCP — Code path writes ~/Nazca/.mcp.json; Cowork path prints UI steps.
-#   4. SOLID + Tracer Bullet reference docs → ~/Nazca/Solid and Tracer Bullet Skills/
+# What it installs (in this order):
+#   0. Pre-flight: warn about missing system prereqs (jq, uvx, node, python3).
+#   1. Feedback Kit:
+#        - Always: /team-feedback slash + 2 skills (capturing-feedback,
+#                  logging-this-conversation) into ${CLAUDE_CONFIG_DIR:-~/.claude}/.
+#        - If Mode 1 (--with-hooks): plus SessionEnd hook + lib helpers +
+#                  daily 4am cron + ~/.claude/secrets/nazca-feedback.env +
+#                  notion-nazca MCP server registration + Notion DB schema
+#                  setup + tracer suite.
+#      Mode is picked interactively (1=hooks, 2=slash+skills only) unless
+#      --with-hooks or --no-hooks is passed.
+#   2. Nazca workspace skills (analyzing-financial-statements, investment-
+#      analysis, ai-data-analyst, statistical-analysis) → ~/Nazca/.claude/skills/.
+#      Per-skill idempotent: skips any skill already onboarded.
+#   3. EDGAR MCP — Claude Code path writes ~/Nazca/.mcp.json; Cowork path
+#      prints UI steps. Idempotent: skips if .mcp.json already exists.
+#   4. SOLID + Tracer Bullet reference docs → ~/Nazca/Solid and Tracer Bullet
+#      Skills/. Idempotent: skips if already present.
 #
-# Run from the kit dir. Idempotent.
+# Run from the repo root. Idempotent across all phases.
+#
+# bin/admin/* and bin/setup-notion-db.sh are admin-only — they live in the
+# git checkout only and are never copied into ~/.claude/ by the installer.
 
 set -euo pipefail
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FEEDBACK_KIT_DIR="$KIT_DIR/claude-code-feedback-kit"
 NAZCA_DIR="${NAZCA_DIR:-$HOME/Nazca}"
+CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
-# Pass-through flag for the inner Feedback Kit installer. If the user passed
-# --with-hooks or --no-hooks at the master level, forward it; otherwise the
-# inner installer prompts the user interactively (Mode 1 = with hooks/token,
-# Mode 2 = slash + skills only).
-FEEDBACK_KIT_FLAG=""
+# ──────────────────────────────────────────────────────────────────────────────
+# Args
+# ──────────────────────────────────────────────────────────────────────────────
+WITH_HOOKS=""  # tri-state: "" (unset → prompt), "true", "false"
 for arg in "$@"; do
   case "$arg" in
-    --with-hooks) FEEDBACK_KIT_FLAG="--with-hooks" ;;
-    --no-hooks)   FEEDBACK_KIT_FLAG="--no-hooks" ;;
+    --with-hooks) WITH_HOOKS=true ;;
+    --no-hooks)   WITH_HOOKS=false ;;
     -h|--help)
       cat <<EOF
 Usage: $0 [--with-hooks | --no-hooks]
-  (no flag)     Inner Feedback Kit installer prompts user to pick Mode 1 or 2
-  --with-hooks  Force Feedback Kit Mode 1 (hooks + daily cron + token)
-  --no-hooks    Force Feedback Kit Mode 2 (slash + skills only, no token)
+  (no flag)     Prompts you to pick Mode 1 (hooks + cron + token) or Mode 2
+                (slash + skills only, no token).
+  --with-hooks  Skip prompt; install Mode 1.
+  --no-hooks    Skip prompt; install Mode 2.
+
+Other phases (Nazca skills, EDGAR MCP, SOLID docs) install regardless of
+mode and skip if already present.
 EOF
       exit 0 ;;
+    *) echo "Unknown flag: $arg" >&2; exit 1 ;;
   esac
 done
 
@@ -45,16 +62,13 @@ echo "════════════════════════�
 echo ""
 
 # ──────────────────────────────────────────────────────────────────────────────
-# 0. Pre-flight: check system prereqs, suggest installs, never auto-install
+# 0. Pre-flight
 # ──────────────────────────────────────────────────────────────────────────────
 echo "──── Step 0/4: Pre-flight ────"
 
 PLATFORM="$(uname -s)"
 MISSING=()
 
-# Required for the kit itself — honor CLAUDE_CONFIG_DIR (some users with
-# multiple workspace profiles point Claude Code at a non-default config dir).
-CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 if [ ! -d "$CLAUDE_DIR" ]; then
   echo "  ✗ $CLAUDE_DIR does not exist. Install Claude Code first: https://claude.com/claude-code"
   exit 1
@@ -72,14 +86,12 @@ else
   echo "  ✓ jq            $(jq --version 2>&1)"
 fi
 
-# Optional but recommended (for EDGAR MCP via Claude Code path)
 if ! command -v uvx >/dev/null 2>&1; then
   MISSING+=("uv (uvx)      — curl -LsSf https://astral.sh/uv/install.sh | sh")
 else
   echo "  ✓ uvx           $(uvx --version 2>&1 | head -1)"
 fi
 
-# Helpful but not strictly required (the workshop uses these)
 if ! command -v node >/dev/null 2>&1; then
   if [ "$PLATFORM" = "Darwin" ]; then
     MISSING+=("node + npm    — brew install node     (workshop uses Smithery via npx)")
@@ -92,7 +104,7 @@ fi
 
 if ! command -v python3 >/dev/null 2>&1; then
   if [ "$PLATFORM" = "Darwin" ]; then
-    MISSING+=("python3       — brew install python@3.11  (used by some skills)")
+    MISSING+=("python3       — brew install python@3.11  (used by some skills + Mode 1 hooks)")
   else
     MISSING+=("python3       — install via your distro's package manager")
   fi
@@ -100,7 +112,6 @@ else
   echo "  ✓ python3       $(python3 --version 2>&1)"
 fi
 
-# Homebrew on macOS — only relevant if other things are missing
 if [ "$PLATFORM" = "Darwin" ] && ! command -v brew >/dev/null 2>&1 && [ ${#MISSING[@]} -gt 0 ]; then
   echo ""
   echo "  ⚠ Homebrew missing. To install (then re-run this installer):"
@@ -115,11 +126,6 @@ if [ ${#MISSING[@]} -gt 0 ]; then
     echo "    • $m"
   done
   echo ""
-  # Hard-fail only on jq (the hooks need it). Soft-warn the rest.
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "  jq is required for the Stop + checkpoint hooks. Install it and re-run."
-    exit 1
-  fi
   read -r -p "  Continue anyway with missing optional tools? [y/N] " yn
   yn=${yn:-N}
   if [[ ! "$yn" =~ ^[Yy]$ ]]; then
@@ -130,20 +136,300 @@ fi
 echo ""
 
 # ──────────────────────────────────────────────────────────────────────────────
-# 1. Feedback Kit — pass-through flag (or prompt) for hooks-mode choice
+# 1. Feedback Kit
 # ──────────────────────────────────────────────────────────────────────────────
 echo "──── Step 1/4: Feedback Kit ────"
-if [ -n "$FEEDBACK_KIT_FLAG" ]; then
-  "$KIT_DIR/claude-code-feedback-kit/install.sh" "$FEEDBACK_KIT_FLAG"
+
+# Pick mode if no flag was passed.
+if [ -z "$WITH_HOOKS" ]; then
+  cat <<'EOF'
+
+Pick how the Feedback Kit should run on this machine:
+
+  [1] WITH async capture (hooks + daily cron)
+      • Slash + skills (/team-feedback, capturing-feedback, logging-this-conversation)
+      • PLUS: SessionEnd hook captures conversation when Claude Code exits
+      • PLUS: daily 4am cron catches sessions that don't end via Ctrl+C
+      • Requires: Notion integration token from your team admin (paste below)
+      • Best for: power users + admins; gets the most signal automatically
+
+  [2] WITHOUT async capture (slash + skills only)
+      • Slash + skills only — captures feedback when YOU type /team-feedback
+        or a skill triggers
+      • No background capture, no token needed
+      • Requires: your claude.ai Notion connector reaches the Nazca workspace
+        (i.e., your claude.ai is connected to nazcavc, OR an admin has shared
+        the Feedback DB with your personal connector)
+      • Best for: privacy-conscious users; per-user opt-out by default
+
+EOF
+  while true; do
+    read -r -p "Pick install mode [1=with-hooks, 2=slash+skills-only]: " MODE_CHOICE
+    case "$MODE_CHOICE" in
+      1) WITH_HOOKS=true; break ;;
+      2) WITH_HOOKS=false; break ;;
+      *) echo "  Please enter 1 or 2." ;;
+    esac
+  done
+  echo ""
+fi
+
+# Mode 1 hard-deps (Mode 2 needs none of these — slash + skills are static files).
+if $WITH_HOOKS; then
+  for cmd in jq python3 curl; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      echo "Error: $cmd is required for Mode 1 (hooks + cron). Install it and re-run." >&2
+      exit 1
+    fi
+  done
+fi
+
+# Sync-folder warning (only matters for Mode 1, since the state file lives in CLAUDE_DIR)
+if $WITH_HOOKS; then
+  case "$CLAUDE_DIR" in
+    *Dropbox*|*iCloud*|*"Google Drive"*|*OneDrive*|*"Mobile Documents"*)
+      echo "  ⚠️  WARNING: CLAUDE_CONFIG_DIR appears to be in a synced folder:" >&2
+      echo "     $CLAUDE_DIR" >&2
+      echo "     The capture-state file lives there. Sync conflicts can cause" >&2
+      echo "     duplicate captures or skipped sessions across machines." >&2
+      echo "     Consider moving CLAUDE_CONFIG_DIR out of sync." >&2
+      sleep 2
+      ;;
+  esac
+fi
+
+if $WITH_HOOKS; then
+  echo "  Mode: 1 (slash + skills + hooks + daily cron)"
 else
-  # No flag → inner installer prompts the user to pick Mode 1 (with hooks +
-  # token) or Mode 2 (slash + skills only). User chooses; we never force.
-  "$KIT_DIR/claude-code-feedback-kit/install.sh"
+  echo "  Mode: 2 (slash + skills only — MCP-native, no token)"
+fi
+
+# 1a. Always install slash + skills.
+mkdir -p "$CLAUDE_DIR/skills" "$CLAUDE_DIR/commands"
+
+cp -R "$FEEDBACK_KIT_DIR/skills/capturing-feedback"        "$CLAUDE_DIR/skills/"
+cp -R "$FEEDBACK_KIT_DIR/skills/logging-this-conversation" "$CLAUDE_DIR/skills/"
+echo "  ✓ skill: capturing-feedback (proactive friction detection, bilingual)"
+echo "  ✓ skill: logging-this-conversation (explicit 'log this' intent)"
+
+cp "$FEEDBACK_KIT_DIR/commands/team-feedback.md" "$CLAUDE_DIR/commands/team-feedback.md"
+echo "  ✓ command: /team-feedback"
+
+# Strip leftovers from older kit versions.
+for stale in summarize-pending.md log-conversation.md; do
+  [ -f "$CLAUDE_DIR/commands/$stale" ] && rm "$CLAUDE_DIR/commands/$stale" && echo "  ✓ removed stale command: /${stale%.md}"
+done
+
+# 1b. Mode 1 only — hooks, lib, cron, secrets, MCP, launchd, schema, tracers.
+if $WITH_HOOKS; then
+  mkdir -p \
+    "$CLAUDE_DIR/hooks" \
+    "$CLAUDE_DIR/lib" \
+    "$CLAUDE_DIR/bin" \
+    "$CLAUDE_DIR/notion" \
+    "$CLAUDE_DIR/secrets" \
+    "$CLAUDE_DIR/logs" \
+    "$CLAUDE_DIR/state"
+
+  # lib
+  cp "$FEEDBACK_KIT_DIR/lib/feedback-capture.sh"     "$CLAUDE_DIR/lib/feedback-capture.sh"
+  cp "$FEEDBACK_KIT_DIR/lib/state.sh"                "$CLAUDE_DIR/lib/state.sh"
+  cp "$FEEDBACK_KIT_DIR/lib/notion.sh"               "$CLAUDE_DIR/lib/notion.sh"
+  cp "$FEEDBACK_KIT_DIR/lib/conversation-extract.py" "$CLAUDE_DIR/lib/conversation-extract.py"
+  chmod +x "$CLAUDE_DIR/lib/feedback-capture.sh" "$CLAUDE_DIR/lib/conversation-extract.py"
+  echo "  ✓ lib: feedback-capture.sh, state.sh, notion.sh, conversation-extract.py"
+
+  # schema (validator reads this at runtime)
+  cp "$FEEDBACK_KIT_DIR/notion/schema.json" "$CLAUDE_DIR/notion/schema.json"
+  echo "  ✓ schema: notion/schema.json"
+
+  # SessionEnd hook wrapper
+  cat > "$CLAUDE_DIR/hooks/feedback-session-end.sh" <<'EOF'
+#!/usr/bin/env bash
+# feedback-session-end.sh — SessionEnd hook (only hook in v2.2).
+set -euo pipefail
+LIB_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/lib"
+exec "$LIB_DIR/feedback-capture.sh"
+EOF
+  chmod +x "$CLAUDE_DIR/hooks/feedback-session-end.sh"
+  echo "  ✓ hook: feedback-session-end.sh"
+
+  # Strip legacy hook wrappers from prior installs
+  for stale_hook in feedback-checkpoint.sh feedback-long-session.sh feedback-stop.sh; do
+    if [ -f "$CLAUDE_DIR/hooks/$stale_hook" ]; then
+      rm "$CLAUDE_DIR/hooks/$stale_hook"
+      echo "  ✓ removed legacy hook: $stale_hook"
+    fi
+  done
+
+  # cron script
+  cp "$FEEDBACK_KIT_DIR/bin/capture-stale-sessions.sh" "$CLAUDE_DIR/bin/capture-stale-sessions.sh"
+  chmod +x "$CLAUDE_DIR/bin/capture-stale-sessions.sh"
+  echo "  ✓ cron script: bin/capture-stale-sessions.sh"
+
+  # Secrets — upgrade-aware (reuse existing values silently if present).
+  SECRETS_FILE="$CLAUDE_DIR/secrets/nazca-feedback.env"
+  EXISTING_TOKEN=""
+  EXISTING_DB=""
+  EXISTING_USER=""
+  EXISTING_TRANSCRIPT=""
+  if [ -f "$SECRETS_FILE" ]; then
+    # shellcheck disable=SC1090
+    source "$SECRETS_FILE"
+    EXISTING_TOKEN="${NAZCA_NOTION_TOKEN:-}"
+    EXISTING_DB="${NAZCA_FEEDBACK_DB_ID:-}"
+    EXISTING_USER="${NAZCA_FEEDBACK_USER:-}"
+    EXISTING_TRANSCRIPT="${NAZCA_FEEDBACK_TRANSCRIPT:-}"
+  fi
+
+  echo ""
+  if [ -n "$EXISTING_TOKEN" ]; then
+    echo "  Found existing $SECRETS_FILE — only prompting for missing vars."
+  else
+    echo "  Mode 1 needs a Notion integration token (ntn_…) scoped to the Nazca workspace."
+    echo "  Get one: Notion → Settings → Connections → Develop or manage integrations →"
+    echo "           New internal integration in the NAZCA workspace, then share the"
+    echo "           Feedback DB with that integration."
+    echo ""
+  fi
+
+  if [ -z "$EXISTING_TOKEN" ]; then
+    read -r -p "  NAZCA_NOTION_TOKEN (starts with ntn_): " TOKEN
+  else
+    TOKEN="$EXISTING_TOKEN"
+  fi
+  if [ -z "$EXISTING_DB" ]; then
+    read -r -p "  NAZCA_FEEDBACK_DB_ID (data_source_id) [default: e3213e6f-954a-4211-9837-8e1fffe01786]: " DB_ID
+    DB_ID="${DB_ID:-e3213e6f-954a-4211-9837-8e1fffe01786}"
+  else
+    DB_ID="$EXISTING_DB"
+  fi
+  if [ -z "$EXISTING_USER" ]; then
+    DEFAULT_USER="${USER:-unknown}"
+    read -r -p "  NAZCA_FEEDBACK_USER (display name) [default: $DEFAULT_USER]: " FB_USER
+    FB_USER="${FB_USER:-$DEFAULT_USER}"
+  else
+    FB_USER="$EXISTING_USER"
+  fi
+  if [ -z "$EXISTING_TRANSCRIPT" ]; then
+    echo ""
+    echo "  Transcript capture mode:"
+    echo "    full     — conversation-only transcript posted to Notion (recommended)"
+    echo "    metadata — only timing + turn count + your typed feedback (no transcript)"
+    echo "    off      — hooks + cron don't fire (slash + skills still work)"
+    read -r -p "  NAZCA_FEEDBACK_TRANSCRIPT [default: full]: " TRANSCRIPT_MODE
+    TRANSCRIPT_MODE="${TRANSCRIPT_MODE:-full}"
+    case "$TRANSCRIPT_MODE" in
+      full|metadata|off) ;;
+      *) echo "  Invalid '$TRANSCRIPT_MODE'; using full." >&2; TRANSCRIPT_MODE="full" ;;
+    esac
+  else
+    TRANSCRIPT_MODE="$EXISTING_TRANSCRIPT"
+  fi
+
+  cat > "$SECRETS_FILE" <<EOF
+export NAZCA_NOTION_TOKEN="$TOKEN"
+export NAZCA_FEEDBACK_DB_ID="$DB_ID"
+export NAZCA_FEEDBACK_USER="$FB_USER"
+export NAZCA_FEEDBACK_TRANSCRIPT="$TRANSCRIPT_MODE"
+EOF
+  chmod 600 "$SECRETS_FILE"
+  echo "  ✓ wrote $SECRETS_FILE (chmod 600)"
+
+  # Register notion-nazca MCP server
+  if command -v claude >/dev/null 2>&1; then
+    if claude mcp list 2>/dev/null | grep -q "^notion-nazca: "; then
+      echo "  • notion-nazca MCP server already registered (skipping)"
+    else
+      if claude mcp add notion-nazca --scope user \
+          -e NOTION_TOKEN="$TOKEN" \
+          -- npx -y @notionhq/notion-mcp-server >/dev/null 2>&1; then
+        echo "  ✓ registered notion-nazca MCP server"
+      else
+        echo "  ! could not register notion-nazca MCP — register manually: claude mcp add notion-nazca --scope user -e NOTION_TOKEN=\$NAZCA_NOTION_TOKEN -- npx -y @notionhq/notion-mcp-server"
+      fi
+    fi
+  else
+    echo "  ! 'claude' CLI not on PATH — register notion-nazca manually after install"
+  fi
+
+  # Patch settings.json — wire SessionEnd hook only.
+  SETTINGS_FILE="$CLAUDE_DIR/settings.json"
+  [ -f "$SETTINGS_FILE" ] || echo "{}" > "$SETTINGS_FILE"
+  cp "$SETTINGS_FILE" "$SETTINGS_FILE.bak.$(date +%Y%m%d%H%M%S)"
+  echo "  ✓ backed up settings.json"
+
+  TMP=$(mktemp)
+  jq --arg hooks_dir "$CLAUDE_DIR/hooks" '
+    .hooks //= {}
+    | .hooks.SessionEnd //= []
+    | .hooks.UserPromptSubmit //= []
+    | .hooks.SessionEnd = (
+        (.hooks.SessionEnd | map(select((.hooks[]?.command // "") | test("feedback-(stop|session-end|checkpoint|long-session|capture)") | not)))
+        + [{
+            "matcher": "*",
+            "hooks": [{"type": "command", "command": ($hooks_dir + "/feedback-session-end.sh"), "async": true}]
+          }]
+      )
+    | .hooks.UserPromptSubmit = (
+        (.hooks.UserPromptSubmit | map(select((.hooks[]?.command // "") | test("feedback-(stop|session-end|checkpoint|long-session|capture)") | not)))
+      )
+    | if ((.hooks.Stop // []) | map(select((.hooks[]?.command // "") | test("feedback-"))) | length) > 0 then
+        .hooks.Stop = (.hooks.Stop | map(select((.hooks[]?.command // "") | test("feedback-") | not)))
+        | if (.hooks.Stop | length) == 0 then del(.hooks.Stop) else . end
+      else . end
+  ' "$SETTINGS_FILE" > "$TMP"
+  mv "$TMP" "$SETTINGS_FILE"
+  echo "  ✓ wired SessionEnd hook in settings.json"
+
+  # Daily cron via launchd
+  PLIST_DEST="$HOME/Library/LaunchAgents/com.nazca.feedback.daily.plist"
+  PLIST_TEMPLATE="$FEEDBACK_KIT_DIR/launchd/com.nazca.feedback.daily.plist"
+  CAPTURE_LOG="$CLAUDE_DIR/logs/feedback-cron.log"
+
+  mkdir -p "$HOME/Library/LaunchAgents" 2>/dev/null || true
+
+  sed \
+    -e "s|__CAPTURE_SCRIPT__|$CLAUDE_DIR/bin/capture-stale-sessions.sh|g" \
+    -e "s|__CRON_LOG__|$CAPTURE_LOG|g" \
+    -e "s|__CLAUDE_CONFIG_DIR__|$CLAUDE_DIR|g" \
+    "$PLIST_TEMPLATE" > "$PLIST_DEST"
+
+  launchctl unload "$PLIST_DEST" 2>/dev/null || true
+  if launchctl load "$PLIST_DEST" 2>/dev/null; then
+    echo "  ✓ launchd: com.nazca.feedback.daily loaded (fires daily at 4am)"
+  else
+    echo "  ! launchd load failed — load manually: launchctl load $PLIST_DEST"
+  fi
+
+  # Schema setup against live Notion DB
+  echo ""
+  echo "  Running setup-notion-db.sh against the live Notion DB..."
+  if NAZCA_NOTION_TOKEN="$TOKEN" bash "$FEEDBACK_KIT_DIR/bin/setup-notion-db.sh" 2>&1 | sed 's/^/    /'; then
+    echo "  ✓ Notion schema verified"
+  else
+    echo "  ✗ setup-notion-db.sh failed — aborting before tracer suite" >&2
+    exit 2
+  fi
+
+  # Tracer suite — gates install on real-infrastructure verification
+  echo ""
+  echo "  Running tracer suite (real-infrastructure integration tests)..."
+  if bash "$FEEDBACK_KIT_DIR/tests/tracers/00-run-all.sh" 2>&1 | sed 's/^/    /'; then
+    echo "  ✓ all tracers passed — integration surfaces verified"
+  else
+    echo "" >&2
+    echo "  ✗ TRACER SUITE FAILED — install aborting." >&2
+    echo "    An integration surface is broken (auth, schema, schedule, hook, format)." >&2
+    echo "    Read the failed tracer output above. Fix the underlying issue, then re-run install." >&2
+    echo "    Manual checks for surfaces bash can't test: see $FEEDBACK_KIT_DIR/tests/tracers/MANUAL-CHECKS.md" >&2
+    exit 3
+  fi
 fi
 echo ""
 
 # ──────────────────────────────────────────────────────────────────────────────
-# 2. Nazca workspace + skills
+# 2. Nazca workspace skills — idempotent per-skill skip
 # ──────────────────────────────────────────────────────────────────────────────
 echo "──── Step 2/4: Nazca workspace skills ────"
 SKIP_NAZCA=""
@@ -161,9 +447,17 @@ fi
 
 if [ -z "$SKIP_NAZCA" ]; then
   mkdir -p "$NAZCA_DIR/.claude/skills"
-  cp -R "$KIT_DIR/nazca-skills/"* "$NAZCA_DIR/.claude/skills/"
-  echo "  ✓ installed skills in $NAZCA_DIR/.claude/skills/:"
-  find "$NAZCA_DIR/.claude/skills/" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sed 's/^/    - /'
+  for src in "$KIT_DIR/nazca-skills/"*/; do
+    [ -d "$src" ] || continue
+    skill_name="$(basename "$src")"
+    target="$NAZCA_DIR/.claude/skills/$skill_name"
+    if [ -d "$target" ]; then
+      echo "  • $skill_name already onboarded — skipping (delete $target to reinstall)"
+    else
+      cp -R "$src" "$target"
+      echo "  ✓ installed: $skill_name"
+    fi
+  done
 fi
 echo ""
 
@@ -174,7 +468,7 @@ echo "──── Step 3/4: EDGAR MCP (SEC data) ────"
 echo "  Setting up BOTH paths so you're covered whichever Claude product you use."
 echo ""
 if [ -z "$SKIP_NAZCA" ]; then
-  # ─── Claude Code path: write ~/Nazca/.mcp.json ───
+  # Claude Code path
   echo "  ── Claude Code path (writes $NAZCA_DIR/.mcp.json) ──"
   EDGAR_TARGET="$NAZCA_DIR/.mcp.json"
   if [ -f "$EDGAR_TARGET" ]; then
@@ -198,7 +492,7 @@ if [ -z "$SKIP_NAZCA" ]; then
   fi
   echo ""
 
-  # ─── Claude Cowork path: print UI instructions ───
+  # Claude Cowork path
   cat <<'EOF'
   ── Claude Cowork / claude.ai desktop path (manual UI steps) ──
   In Claude Cowork on your desktop:
@@ -239,30 +533,55 @@ fi
 echo ""
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Done
+# Summary
 # ──────────────────────────────────────────────────────────────────────────────
-cat <<EOF
-════════════════════════════════════════════════════════════════════════
-✓ Install complete.
-
-Now active across all Claude Code sessions on this machine:
-  • /team-feedback         — voluntary feedback (anytime, English or Spanish)
-  • capturing-feedback     — Claude offers when it sees friction
-  • Stop hook              — auto-records session at end
-  • Checkpoint hook        — auto-records every 10 prompts
-
-Active when you start Claude in $NAZCA_DIR (cd $NAZCA_DIR && claude):
-  • analyzing-financial-statements — financial ratios + metrics
-  • investment-analysis            — equities, gold, bitcoin, etc.
-  • ai-data-analyst                — Python data analysis + viz
-  • statistical-analysis           — descriptive stats, hypothesis testing
-  • EDGAR MCP                      — SEC filing data (Code path: via uvx)
-
-Reference docs:
-  $NAZCA_DIR/Solid and Tracer Bullet Skills/
-
-Next steps:
-  1. Restart Claude Code so it picks up the new commands + skills.
-  2. Verify with the prompts in README.md → "Verify it works".
-════════════════════════════════════════════════════════════════════════
-EOF
+echo "════════════════════════════════════════════════════════════════════════"
+echo "✓ Install complete."
+echo ""
+echo "Now active across all Claude Code sessions on this machine:"
+echo "  • /team-feedback              — voluntary feedback (anytime, English or Spanish)"
+echo "  • capturing-feedback          — Claude offers when it sees friction"
+echo "  • logging-this-conversation   — say 'log this' / 'record this' to capture a summary"
+if $WITH_HOOKS; then
+  echo "  • SessionEnd hook             — auto-captures conversation on Claude Code exit"
+  echo "  • Daily 4am cron              — catches sessions that didn't end via Ctrl+C"
+  echo ""
+  echo "  Transcript mode: $TRANSCRIPT_MODE  (edit $SECRETS_FILE to change)"
+fi
+echo ""
+if [ -z "$SKIP_NAZCA" ]; then
+  echo "Active when you start Claude in $NAZCA_DIR (cd $NAZCA_DIR && claude):"
+  echo "  • analyzing-financial-statements — financial ratios + metrics"
+  echo "  • investment-analysis            — equities, gold, bitcoin, etc."
+  echo "  • ai-data-analyst                — Python data analysis + viz"
+  echo "  • statistical-analysis           — descriptive stats, hypothesis testing"
+  echo "  • EDGAR MCP                      — SEC filing data (Code path: via uvx)"
+  echo ""
+  echo "Reference docs:"
+  echo "  $NAZCA_DIR/Solid and Tracer Bullet Skills/"
+  echo ""
+fi
+echo "Notion connectivity prereq for slash + skills:"
+if $WITH_HOOKS; then
+  echo "  notion-nazca server (token-backed) is installed — that covers it."
+else
+  echo "  Run /mcp in Claude Code, connect Notion (claude.ai connector), and make"
+  echo "  sure it's connected to the Nazca workspace (nazcavc). If it isn't, ask"
+  echo "  an admin to share the Feedback DB with your personal connector."
+fi
+echo ""
+if $WITH_HOOKS; then
+  echo "Mode 1 file map:"
+  echo "  Hook logs: $CLAUDE_DIR/logs/feedback-hook.log"
+  echo "  Cron logs: $CAPTURE_LOG"
+  echo "  Secrets:   $SECRETS_FILE"
+  echo "  State:     $CLAUDE_DIR/state/feedback-capture.json"
+  echo ""
+  echo "  To opt out: NAZCA_FEEDBACK_TRANSCRIPT=off in secrets file."
+  echo "  To uninstall cron: launchctl unload $PLIST_DEST && rm $PLIST_DEST"
+else
+  echo "Add hooks + cron later: ./install.sh --with-hooks"
+fi
+echo ""
+echo "Next step: restart Claude Code so it picks up the new commands + skills."
+echo "════════════════════════════════════════════════════════════════════════"
