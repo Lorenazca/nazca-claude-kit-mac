@@ -24,10 +24,21 @@ NOTION_API_VERSION="2025-09-03"
 #   - JWTs (3-segment dotted):   eyJ…\.eyJ…\..+
 notion_redact() {
   local text="$1"
+  # Local sensitive-terms file (pattern 14). Optional — admin scrapes Nazca
+  # Notion DBs into this file and distributes via secure channel. Graceful
+  # no-op if missing. See docs/admin-scrape-runbook.md.
+  local claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+  local terms_file="$claude_dir/secrets/nazca-censor-terms.txt"
   # Use python for regex; bash regex is fragile cross-platform.
-  python3 -c '
-import sys, re
+  TERMS_FILE="$terms_file" python3 -c '
+import sys, re, os
 text = sys.stdin.read()
+
+# Pattern groups run specific -> general so narrower matches win.
+# 1-9: token / API-key patterns (existing v2.2 baseline).
+# 10-13: PII + money (universal regex, no config needed).
+# 14: local sensitive-terms file (admin-distributed, gracefully missing).
+# 15: multi-word capitalized phrase (broadest sweep, runs last).
 patterns = [
     # Thresholds set to capture short test/dev tokens too (real production
     # tokens are 40-50+ chars; we redact at 16+ to be conservative).
@@ -40,9 +51,44 @@ patterns = [
     (r"xox[abp]-[A-Za-z0-9\-]{16,}",            "[REDACTED_SLACK_TOKEN]"),
     (r"\bAKIA[A-Z0-9]{16}\b",                   "[REDACTED_AWS_ACCESS_KEY]"),
     (r"eyJ[A-Za-z0-9_=\-]+\.eyJ[A-Za-z0-9_=\-]+\.[A-Za-z0-9_=+/\-]+", "[REDACTED_JWT]"),
+    # v2.4: PII + money
+    (r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", "[Email]"),
+    (r"\b\d{3}-\d{2}-\d{4}\b",                  "[SSN]"),
+    (r"(?<!\d)(?:\+\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}(?!\d)", "[Phone]"),
+    (r"\$\s?\d[\d,]*(?:\.\d+)?\s?(?:[KMBkmb]\b|million|billion|thousand)?", "$$$"),
 ]
+
+# v2.4 pattern 14: local sensitive-terms file (admin-distributed).
+# Read terms (one per line, # comments OK, blank lines OK), build a single
+# alternation regex, and insert before the multi-word phrase pattern.
+terms_file = os.environ.get("TERMS_FILE", "")
+if terms_file and os.path.isfile(terms_file):
+    try:
+        with open(terms_file, "r", encoding="utf-8", errors="replace") as f:
+            raw_terms = [ln.strip() for ln in f.readlines()]
+        terms = []
+        for t in raw_terms:
+            if not t or t.startswith("#"):
+                continue
+            # Tolerate optional category suffix: "term|CATEGORY" -> "term"
+            term = t.split("|", 1)[0].strip()
+            if term:
+                terms.append(re.escape(term))
+        if terms:
+            # Longest-first so multi-word terms match before their substrings.
+            terms.sort(key=len, reverse=True)
+            local_pattern = r"\b(?:" + "|".join(terms) + r")\b"
+            patterns.append((local_pattern, "[Name]"))
+    except Exception:
+        # Never fail redaction because of a malformed terms file. Just skip.
+        pass
+
+# v2.4 pattern 15: multi-word proper-noun phrase (broadest, runs last).
+patterns.append((r"\b[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)+\b", "[Name]"))
+
 for pat, repl in patterns:
-    text = re.sub(pat, repl, text)
+    flags = re.IGNORECASE if repl == "[Name]" and pat != r"\b[A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)+\b" else 0
+    text = re.sub(pat, repl, text, flags=flags)
 sys.stdout.write(text)
 ' <<< "$text"
 }

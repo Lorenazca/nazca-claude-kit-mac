@@ -1,0 +1,9 @@
+# Test fixture for v2.4 local sensitive-terms file.
+# Used by tests/tracers/07-redaction-expanded.sh and the
+# test_notion_redact_local_terms_file unit test.
+# Lines starting with # are comments. Blank lines are ignored.
+# Optional "|CATEGORY" suffix is tolerated but not required.
+
+FakePortco
+BetaCorp
+ProjectPhoenix|DEAL

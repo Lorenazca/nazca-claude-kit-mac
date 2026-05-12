@@ -2,3 +2,8 @@ secrets.env
 *.local.*
 *.bak
 .DS_Store
+
+# v2.4: admin-scraped sensitive-terms file — NEVER commit, contains
+# Nazca portfolio in plaintext. Distributed via secure channel only.
+secrets/nazca-censor-terms.txt
+nazca-censor-terms.txt

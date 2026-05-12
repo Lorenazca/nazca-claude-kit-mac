@@ -104,6 +104,67 @@ test_notion_redact_anthropic_key() {
   local out; out=$(notion_redact "key=sk-ant-$(printf 'b%.0s' {1..50})")
   assert_contains "sk-ant- redacted" "$out" "[REDACTED_ANTHROPIC_KEY]" || return 1
 }
+# v2.4 patterns: PII + money + name phrases + local sensitive-terms file
+test_notion_redact_email() {
+  source "$LIB_DIR/notion.sh"
+  local out; out=$(notion_redact "reach me at alice.b+dev@example.co")
+  assert_contains "email redacted" "$out" "[Email]" || return 1
+  if echo "$out" | grep -q "@"; then echo "    FAIL: raw @ remained: $out"; return 1; fi
+}
+test_notion_redact_ssn() {
+  source "$LIB_DIR/notion.sh"
+  local out; out=$(notion_redact "SSN 123-45-6789 stays out")
+  assert_contains "ssn redacted" "$out" "[SSN]" || return 1
+  if echo "$out" | grep -qE "[0-9]{3}-[0-9]{2}-[0-9]{4}"; then echo "    FAIL: raw SSN remained: $out"; return 1; fi
+}
+test_notion_redact_phone() {
+  source "$LIB_DIR/notion.sh"
+  local out; out=$(notion_redact "call 555-123-4567 or +1 (415) 555-9999")
+  assert_contains "phone redacted (basic)" "$out" "[Phone]" || return 1
+  # Both phone forms should match. grep -o per line + wc -l counts instances.
+  local count; count=$(echo "$out" | grep -o "\[Phone\]" | wc -l | tr -d ' ')
+  if [ "$count" -lt 2 ]; then echo "    FAIL: expected 2 [Phone], got $count: $out"; return 1; fi
+  # The leading '+' should be consumed (no orphan + left dangling)
+  if echo "$out" | grep -qE '\+[^0-9]'; then echo "    FAIL: orphan + after phone redaction: $out"; return 1; fi
+}
+test_notion_redact_money() {
+  source "$LIB_DIR/notion.sh"
+  local out; out=$(notion_redact "raised \$2.5M and committed \$120,000 plus \$5")
+  assert_contains "money redacted" "$out" '$$$' || return 1
+  # All three should be redacted; no literal dollar+digit should remain
+  if echo "$out" | grep -qE '\$[0-9]'; then echo "    FAIL: raw dollar amount remained: $out"; return 1; fi
+}
+test_notion_redact_multiword_name() {
+  source "$LIB_DIR/notion.sh"
+  local out; out=$(notion_redact "Talked to Maria Lopez about Acme Capital")
+  assert_contains "multi-word name redacted" "$out" "[Name]" || return 1
+  # Single capitalized words at sentence start should NOT be redacted
+  if ! echo "$out" | grep -q "Talked"; then echo "    FAIL: single-word 'Talked' was eaten: $out"; return 1; fi
+}
+test_notion_redact_local_terms_file() {
+  source "$LIB_DIR/notion.sh"
+  # Sandboxed CLAUDE_CONFIG_DIR with a fake terms file
+  local sandbox="$CLAUDE_CONFIG_DIR/secrets"
+  mkdir -p "$sandbox"
+  cat > "$sandbox/nazca-censor-terms.txt" <<EOF
+FakePortco
+BetaCorp
+# this is a comment, should be ignored
+ProjectPhoenix|DEAL
+EOF
+  local out; out=$(notion_redact "I work at FakePortco and we partner with BetaCorp on ProjectPhoenix")
+  # grep -o emits each match on its own line; wc -l counts them. (grep -c
+  # counts matching LINES, not match instances — easy footgun.)
+  local n; n=$(echo "$out" | grep -o "\[Name\]" | wc -l | tr -d ' ')
+  if [ "$n" -lt 3 ]; then echo "    FAIL: expected 3 [Name] hits from terms file, got $n: $out"; return 1; fi
+  # Sanity: a non-listed capitalized word stays
+  out=$(notion_redact "Python is great")
+  if ! echo "$out" | grep -q "Python"; then echo "    FAIL: 'Python' was eaten: $out"; return 1; fi
+  # Missing file: should still work, gracefully skipping pattern 14
+  rm "$sandbox/nazca-censor-terms.txt"
+  out=$(notion_redact "FakePortco no longer in list now")
+  if ! echo "$out" | grep -q "FakePortco"; then echo "    FAIL: terms still being redacted after file removed: $out"; return 1; fi
+}
 test_notion_validator_good_payload() {
   source "$LIB_DIR/notion.sh"
   local p='{"properties":{"Source":{"select":{"name":"voluntary-feedback"}}}}'
@@ -369,22 +430,27 @@ test_wipe_requires_confirm() {
 # INSTALL / RECURSION
 # ──────────────────────────────────────────────────────────────────────────────
 test_install_syntax() {
-  bash -n "$KIT_DIR/install.sh" || { echo "    FAIL: install.sh syntax error"; return 1; }
+  # v2.3+ consolidated installer lives at repo root, not inside the kit subdir.
+  bash -n "$KIT_DIR/../install.sh" || { echo "    FAIL: install.sh syntax error"; return 1; }
   return 0
 }
 test_install_does_not_copy_admin() {
-  if grep -E "(cp|mv|install).*bin/admin" "$KIT_DIR/install.sh" >/dev/null 2>&1; then
+  if grep -E "(cp|mv|install).*bin/admin" "$KIT_DIR/../install.sh" >/dev/null 2>&1; then
     echo "    FAIL: install.sh appears to install bin/admin/"; return 1
   fi
   return 0
 }
 test_install_default_no_token_path() {
-  # install.sh in default mode shouldn't reference NAZCA_NOTION_TOKEN before --with-hooks branch
-  # Heuristic: search for NAZCA_NOTION_TOKEN references appearing before the WITH_HOOKS block.
-  if grep -nE "NAZCA_NOTION_TOKEN" "$KIT_DIR/install.sh" | awk -F: '$2 < 80' | grep -q .; then
-    # In top portion of file (pre-WITH_HOOKS block), token shouldn't be referenced.
-    # This is a soft heuristic; if it triggers, double-check manually.
-    echo "    NOTE: NAZCA_NOTION_TOKEN appears early in install.sh — verify gating"
+  # Soft heuristic: confirm that NAZCA_NOTION_TOKEN only appears inside the
+  # WITH_HOOKS branch (Mode 1), not in the unconditional install path.
+  # We check that no NAZCA_NOTION_TOKEN reference appears before the first
+  # "if \$WITH_HOOKS" line in the installer.
+  local file="$KIT_DIR/../install.sh"
+  local with_hooks_line
+  with_hooks_line=$(grep -nE 'if[[:space:]]+\$WITH_HOOKS' "$file" | head -1 | cut -d: -f1)
+  if [ -z "$with_hooks_line" ]; then return 0; fi
+  if grep -nE "NAZCA_NOTION_TOKEN" "$file" | awk -F: -v cap="$with_hooks_line" '$1 < cap' | grep -q .; then
+    echo "    NOTE: NAZCA_NOTION_TOKEN appears before the WITH_HOOKS gate — verify"
   fi
   return 0
 }
@@ -461,6 +527,14 @@ test_case 34 "install.sh syntax"                          test_install_syntax
 test_case 35 "install.sh doesn't copy bin/admin"          test_install_does_not_copy_admin
 test_case 36 "install.sh default mode token-gated"        test_install_default_no_token_path
 test_case 37 "no claude --print in kit"                   test_no_claude_print_in_kit
+echo ""
+echo "NOTION v2.4 (PII + money + names + local terms):"
+test_case 38 "redact email"                               test_notion_redact_email
+test_case 39 "redact SSN"                                 test_notion_redact_ssn
+test_case 40 "redact phone (US + intl)"                   test_notion_redact_phone
+test_case 41 "redact money (\$M, \$N, commas)"            test_notion_redact_money
+test_case 42 "redact multi-word name phrase"              test_notion_redact_multiword_name
+test_case 43 "local terms file (load + miss + remove)"    test_notion_redact_local_terms_file
 
 echo ""
 echo "===================================="
